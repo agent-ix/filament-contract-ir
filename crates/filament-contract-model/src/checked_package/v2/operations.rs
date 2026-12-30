@@ -4626,7 +4626,7 @@ fn union_type<'g>(
     cx: &mut ReadContext,
     structural: &mut StructuralTypes,
     at: &impl DiagnosticPath,
-) -> Result<Option<Vec<UnionMember<'g>>>, ValidationFailure> {
+) -> Result<Option<super::native_join_storage::Leased<Vec<UnionMember<'g>>>>, ValidationFailure> {
     let Some((position, kind)) = structural.resolve(type_id, graph, cx, at)? else {
         return Ok(None);
     };
@@ -4650,7 +4650,7 @@ fn selected_union_members<'m>(
     type_id: &CheckedNodeId,
     owners: &'m ModelOwners<'_>,
     cx: &mut ReadContext,
-) -> Result<Option<Vec<UnionMember<'m>>>, ValidationFailure> {
+) -> Result<Option<super::native_join_storage::Leased<Vec<UnionMember<'m>>>>, ValidationFailure> {
     let Some(owner) = owners.owner_by_key(type_id) else {
         return Ok(None);
     };
@@ -4663,6 +4663,7 @@ fn selected_union_members<'m>(
     if !cases.values().any(|case| case.payload.is_some()) {
         return Ok(None);
     }
+    let allocation_mark = cx.read_allocation_mark();
     let mut budget = Budget::new(cx, owner.package.root, owner.package.bytes);
     budget.charge(units(cases.len()))?;
     let mut members = budget.vec(cases.len(), "union_members")?;
@@ -4695,7 +4696,11 @@ fn selected_union_members<'m>(
         };
         members.push(UnionMember { name, payload });
     }
-    Ok(Some(members))
+    let storage =
+        cx.take_read_allocation(cx.read_allocation_mark().saturating_sub(allocation_mark));
+    Ok(Some(super::native_join_storage::Leased::new((
+        members, storage,
+    ))))
 }
 
 /// FSpec FR-440's `union_arms` constraint: the arguments past the scrutinee
@@ -9105,10 +9110,11 @@ mod tests {
                 && failure.locus.as_ref() == Some(&node.node_id)));
         // The refusal holds its pointer and node copy as live storage.
         assert!(storage.live() > 0);
-        assert_eq!(storage.live(), 0);
         let needed = smallest_unstopped(|limit| is_storage_failure(&run(limit).0));
         assert!(needed > 0);
         assert_eq!(run(needed).0, refused);
+        drop(refused);
+        assert_eq!(storage.live(), 0);
         let (short, storage) = run(needed - 1);
         assert!(is_storage_failure(&short), "{short:?}");
         assert_eq!(storage.live(), 0);
@@ -11719,7 +11725,7 @@ mod tests {
     fn leaves_defect(
         identity: &str,
         leaves: Value,
-        mut types: Vec<CheckedSemanticNodeV2>,
+        types: Vec<CheckedSemanticNodeV2>,
         operands: impl IntoIterator<Item = char>,
     ) -> (
         Result<Option<ValidationFailure>, ValidationFailure>,
@@ -11781,7 +11787,7 @@ mod tests {
         let locus = root.node_id.clone();
         let mut graph = vec![root];
         graph.append(&mut types);
-        (defect_for_graph_locked(graph, lock), locus)
+        (defect_for_graph_mode(graph, lock, false), locus)
     }
 
     fn leaves_missing(
@@ -13473,12 +13479,11 @@ mod tests {
         );
     }
 
-    /// Nesting is bounded by the work budget, not a depth cutoff: text under
-    /// 40 options is still found, and 2000 options of integer exhaust the
-    /// budget instead of being admitted or overflowing the stack.
+    /// The iterative type walk handles both ordinary and deep nested inputs
+    /// without a synthetic visit counter or recursion cutoff.
     #[trace("TC-048", "FR-038-AC-43")]
     #[test]
-    fn tc_048_leaf_walk_depth_is_bounded_by_the_work_budget() {
+    fn tc_048_leaf_walk_depth_is_iterative() {
         let chain = |depth: u32, leaf: &str| {
             let id = |level: u32| char::from_u32(0x4e00 + level).expect("test id");
             let mut types = vec![scalar_type_node('x', leaf)];
@@ -13494,16 +13499,24 @@ mod tests {
             let mut graph = types;
             graph.push(parameter_of('a', outer));
             graph.push(parameter_of('b', outer));
-            leaves_defect("filament.op.structural.eq", json!([]), graph, ['a', 'b'])
+            leaves_defect_locked(
+                "filament.op.structural.eq",
+                json!([]),
+                graph,
+                ['a', 'b'],
+                None,
+                &text_selecting_lock(),
+            )
         };
         let (result, locus) = chain(40, "text");
         assert_eq!(result, leaves_missing(locus), "text under 40 options");
         let (result, _) = chain(40, "integer");
         assert_eq!(result, Ok(None), "integer under 40 options");
         let (result, _) = chain(2000, "integer");
-        assert!(
-            matches!(&result, Err(failure) if format!("{failure:?}").contains("Work")),
-            "2000 nested options must exhaust the work budget, got {result:?}"
+        assert_eq!(
+            result,
+            Ok(None),
+            "2000 nested options are walked iteratively"
         );
     }
 

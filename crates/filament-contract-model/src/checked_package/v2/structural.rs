@@ -2280,7 +2280,7 @@ pub(super) struct UnionMember<'a> {
 pub(super) fn typed_union_type_body<'a>(
     body: &'a super::CheckedTerm,
     cx: &mut ReadContext,
-) -> Result<Option<Vec<UnionMember<'a>>>, ValidationFailure> {
+) -> Result<Option<super::native_join_storage::Leased<Vec<UnionMember<'a>>>>, ValidationFailure> {
     let Some(members) = typed_aggregate(body).filter(|members| !members.is_empty()) else {
         return Ok(None);
     };
@@ -2302,6 +2302,7 @@ pub(super) fn typed_union_type_body<'a>(
             return Ok(None);
         }
     }
+    let allocation_mark = cx.read_allocation_mark();
     let mut output = cx.vec(members.len())?;
     for member in members {
         let super::CheckedTerm::Binding { name, value, .. } = member else {
@@ -2318,7 +2319,12 @@ pub(super) fn typed_union_type_body<'a>(
             payload: cx.retained(payload),
         });
     }
-    Ok(Some(cx.retained(output)))
+    let output = cx.retained(output);
+    let storage =
+        cx.take_read_allocation(cx.read_allocation_mark().saturating_sub(allocation_mark));
+    Ok(Some(super::native_join_storage::Leased::new((
+        output, storage,
+    ))))
 }
 
 /// The active member and payload terms a `value`/`union_value` body holds, or
@@ -2726,11 +2732,16 @@ mod tests {
             assert_eq!(refusal.locus.as_ref(), Some(&id));
             // The refusal holds its entire diagnostic as live storage.
             assert!(held > 0, "{defect:?}");
-            assert_eq!(_storage.live(), 0, "{defect:?}");
+            assert_eq!(_storage.live(), held, "{defect:?}");
             let needed = smallest_unstopped(|limit| is_storage_failure(&observe(limit).0));
             assert!(needed > 0, "{defect:?}");
-            let (exact, _, _) = observe(needed);
+            let (exact, exact_storage, _) = observe(needed);
             assert_eq!(exact, ample);
+            assert!(exact_storage.live() > 0, "{defect:?}");
+            drop(exact);
+            assert_eq!(exact_storage.live(), 0, "{defect:?}");
+            drop(ample);
+            assert_eq!(_storage.live(), 0, "{defect:?}");
             let (short, short_storage, _) = observe(needed - 1);
             let (repeat, _repeat_storage, _) = observe(needed - 1);
             assert_eq!(short, repeat);
@@ -2785,8 +2796,10 @@ mod tests {
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         let mut cx = ReadContext::bounded(&bounds, &storage);
         cx.at_node(2, "value");
-        assert!(map_value_path_matches(2, &[&map_type], &index, &keys, &mut cx)
-            .expect("bounded typed key path"));
+        assert!(
+            map_value_path_matches(2, &[&map_type], &index, &keys, &mut cx)
+                .expect("bounded typed key path")
+        );
     }
 
     #[trace("TC-2091", "FR-322-AC-659")]
@@ -3260,11 +3273,24 @@ mod tests {
                 Some(expected)
             );
             assert_eq!(refusal.locus.as_ref(), Some(&id));
-            assert_eq!(ample_storage.live(), 0, "{expected}");
+            assert_eq!(ample_storage.live(), held, "{expected}");
             let needed = smallest_unstopped(|limit| stopped(&observe(limit).0));
             assert!(needed > 0);
-            let (exact, _, _) = observe(needed);
+            let (exact, exact_storage, exact_held) = observe(needed);
             assert_eq!(exact, ample);
+            assert_eq!(exact_storage.live(), exact_held, "{expected}");
+            drop(exact);
+            assert_eq!(
+                exact_storage.live(),
+                0,
+                "the exact refusal releases its diagnostic"
+            );
+            drop(ample);
+            assert_eq!(
+                ample_storage.live(),
+                0,
+                "the refusal releases its diagnostic"
+            );
             for limit in [needed - 1, 0] {
                 let (short, short_storage, _) = observe(limit);
                 let (repeat, _repeat_storage, _) = observe(limit);

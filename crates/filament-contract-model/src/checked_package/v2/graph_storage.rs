@@ -1635,9 +1635,11 @@ mod rank_tests {
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         let index =
             super::GraphIndex::build_bounded(ids.iter(), &bounds, &storage).expect("keys rebuild");
+        let mut expected: Vec<_> = ids.iter().collect();
+        expected.sort();
         assert_eq!(
             index.entries.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
-            ids.iter().collect::<Vec<_>>()
+            expected
         );
     }
 

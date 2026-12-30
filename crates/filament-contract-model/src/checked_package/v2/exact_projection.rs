@@ -1144,25 +1144,45 @@ fn source_map_key_matches(
     row: &SelectedSourceCollectionRow,
     requested: &CheckedNodeId,
     work: &mut ProjectionBudget<'_>,
-) -> Result<bool, ExactTypeProjectionError> {
+) -> Result<SourceMapKeyCheck, ExactTypeProjectionError> {
     let Some(key_node) = &row.key_node else {
-        return Ok(false);
+        return Ok(SourceMapKeyCheck::KeyMismatch);
     };
     let Some([key, value]) = package.term(&row.base_node).and_then(typed_aggregate) else {
-        return Ok(false);
+        return Ok(SourceMapKeyCheck::ExactMismatch);
     };
-    if typed_binding(key, "key").and_then(typed_reference) != Some(key_node)
-        || typed_binding(value, "value").and_then(typed_reference) != Some(&row.element_node)
-    {
-        return Ok(false);
+    if typed_binding(key, "key").and_then(typed_reference) != Some(key_node) {
+        return Ok(SourceMapKeyCheck::KeyMismatch);
+    }
+    if typed_binding(value, "value").and_then(typed_reference) != Some(&row.element_node) {
+        return Ok(SourceMapKeyCheck::ExactMismatch);
     }
     let ValueType::Map(map) = row.value_type.as_ref() else {
-        return Ok(false);
+        return Ok(SourceMapKeyCheck::ExactMismatch);
     };
     let Some(expected) = package.project_map_key_type(requested, key_node, work)? else {
-        return Ok(false);
+        return Ok(SourceMapKeyCheck::ExactMismatch);
     };
-    compare_source_collection_value(&expected, map.key(), requested, key_node, work)
+    Ok(
+        if compare_source_collection_value(&expected, map.key(), requested, key_node, work)? {
+            SourceMapKeyCheck::Match
+        } else {
+            SourceMapKeyCheck::KeyMismatch
+        },
+    )
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SourceMapKeyCheck {
+    Match,
+    KeyMismatch,
+    ExactMismatch,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum CollectionKeyErrorPolicy {
+    ExactIdentity,
+    TypedCollectionKey,
 }
 
 /// The Exact key type of a package map whose emitted key node has `kind`: the
@@ -1188,6 +1208,8 @@ fn validate_source_collection_row(
     row: &SelectedSourceCollectionRow,
     requested: &CheckedNodeId,
     work: &mut ProjectionBudget<'_>,
+    key_policy: CollectionKeyErrorPolicy,
+    collection_key_mismatch: &mut bool,
 ) -> Result<(), ExactTypeProjectionError> {
     let id = &row.structural_node;
     charge_work(requested, id, "source_collection_row", work)?;
@@ -1277,6 +1299,18 @@ fn validate_source_collection_row(
             )
         })?)
     };
+    if form != CompositeTypeForm::Map
+        && row.key_node.is_some()
+        && key_policy == CollectionKeyErrorPolicy::TypedCollectionKey
+    {
+        *collection_key_mismatch = true;
+        return Err(source_collection_error(
+            requested,
+            id,
+            ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
+            work,
+        ));
+    }
     if form == CompositeTypeForm::Map {
         poll_bounded_step(
             work,
@@ -1285,13 +1319,25 @@ fn validate_source_collection_row(
             "source_map_key",
             1,
         )?;
-        if !source_map_key_matches(package, row, requested, work)? {
-            return Err(source_collection_error(
-                requested,
-                id,
-                ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
-                work,
-            ));
+        let key_check = source_map_key_matches(package, row, requested, work)?;
+        if key_check != SourceMapKeyCheck::Match {
+            return Err(match (key_check, key_policy) {
+                (SourceMapKeyCheck::KeyMismatch, CollectionKeyErrorPolicy::TypedCollectionKey) => {
+                    *collection_key_mismatch = true;
+                    source_collection_error(
+                        requested,
+                        id,
+                        ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
+                        work,
+                    )
+                }
+                _ => source_collection_error(
+                    requested,
+                    id,
+                    ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
+                    work,
+                ),
+            });
         }
     }
     poll_bounded_step(
@@ -1310,6 +1356,17 @@ fn validate_source_collection_row(
             package,
             &row.element_node,
             requested,
+            work,
+        ));
+    }
+    if form != CompositeTypeForm::Map
+        && row.key_node.is_some()
+        && key_policy == CollectionKeyErrorPolicy::ExactIdentity
+    {
+        return Err(source_collection_error(
+            requested,
+            id,
+            ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
             work,
         ));
     }
@@ -1397,16 +1454,69 @@ impl SelectedExactIdentities {
         bounds: &Bounds,
         storage: &StorageBudget,
     ) -> Result<Self, ExactTypeProjectionBoundedError> {
+        let required = package
+            .models
+            .selected_declarations()
+            .filter_map(|(id, declaration)| {
+                (declaration.form == super::model_members::DeclarationForm::VariantType)
+                    .then_some(id)
+            });
+        self.with_admitted_model_enum_rows_for_bounded(package, rows, required, bounds, storage)
+    }
+
+    /// Join enum evidence only for the selected variant declarations reached
+    /// by a caller's closure. The public complete-package join above keeps its
+    /// stronger all-selected-enums contract.
+    pub(in crate::checked_package::v2) fn with_admitted_model_enum_rows_for_bounded<'a>(
+        self,
+        package: &CheckedPackageV2,
+        rows: super::SelectedModelEnumRows<'_>,
+        required: impl IntoIterator<Item = &'a CheckedNodeId>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, ExactTypeProjectionBoundedError> {
+        self.with_admitted_model_enum_rows_mode_bounded(
+            package, rows, required, bounds, storage, false,
+        )
+    }
+
+    pub(in crate::checked_package::v2) fn with_admitted_reached_model_enum_rows_bounded<'a>(
+        self,
+        package: &CheckedPackageV2,
+        rows: super::SelectedModelEnumRows<'_>,
+        required: impl IntoIterator<Item = &'a CheckedNodeId>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, ExactTypeProjectionBoundedError> {
+        self.with_admitted_model_enum_rows_mode_bounded(
+            package, rows, required, bounds, storage, true,
+        )
+    }
+
+    fn with_admitted_model_enum_rows_mode_bounded<'a>(
+        self,
+        package: &CheckedPackageV2,
+        rows: super::SelectedModelEnumRows<'_>,
+        required: impl IntoIterator<Item = &'a CheckedNodeId>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+        reached_only: bool,
+    ) -> Result<Self, ExactTypeProjectionBoundedError> {
         let mut budget = ProjectionBudget::new(bounds, storage);
         if let Some(first) = package.resolved_graph().nodes.first() {
             self.check_binding(package, &mut budget, &first.node_id)
                 .map_err(bounded_projection_error)?;
         }
-        let required = package.models.selected_declarations().map(|(id, _)| id);
-        let shapes = super::model_enum_witness::join_shapes_runtime_bounded(
-            package, rows, required, bounds, storage,
-        )
-        .map_err(|error| match error {
+        let joined = if reached_only {
+            super::model_enum_witness::join_shapes_reached_runtime_bounded(
+                package, rows, required, bounds, storage,
+            )
+        } else {
+            super::model_enum_witness::join_shapes_runtime_bounded(
+                package, rows, required, bounds, storage,
+            )
+        };
+        let shapes = joined.map_err(|error| match error {
             super::SelectedModelEnumBoundedError::Stopped(stop) => {
                 ExactTypeProjectionBoundedError::Stopped(stop)
             }
@@ -2631,27 +2741,9 @@ impl SelectedExactIdentities {
                 .enumerate()
                 .map(|(index, row)| (index, storage::RowClaim::Borrowed(row))),
             &mut budget,
+            CollectionKeyErrorPolicy::ExactIdentity,
         )
-        .map_err(bounded_projection_error)
-    }
-
-    /// Join borrowed source collection rows while preserving their original
-    /// producer indices for diagnostics.
-    pub(super) fn with_indexed_source_collection_rows_ref_bounded<'r>(
-        &self,
-        package: &CheckedPackageV2,
-        rows: impl IntoIterator<Item = (usize, &'r SelectedSourceCollectionRow)>,
-        bounds: &Bounds,
-        storage: &StorageBudget,
-    ) -> Result<Self, ExactTypeProjectionBoundedError> {
-        let mut budget = bounded_projection_budget(bounds, storage);
-        self.with_indexed_source_collection_claims(
-            package,
-            rows.into_iter()
-                .map(|(index, row)| (index, storage::RowClaim::Borrowed(row))),
-            &mut budget,
-        )
-        .map_err(bounded_projection_error)
+        .map_err(|(error, _)| bounded_projection_error(error))
     }
 
     /// Join retained rows without replacing their original producer indices.
@@ -2666,7 +2758,9 @@ impl SelectedExactIdentities {
             rows.into_iter()
                 .map(|(index, row)| (index, storage::RowClaim::Owned(row))),
             budget,
+            CollectionKeyErrorPolicy::ExactIdentity,
         )
+        .map_err(|(error, _)| error)
     }
 
     pub(super) fn with_indexed_source_collection_claims<'r>(
@@ -2674,15 +2768,21 @@ impl SelectedExactIdentities {
         package: &CheckedPackageV2,
         rows: impl IntoIterator<Item = (usize, storage::RowClaim<'r, SelectedSourceCollectionRow>)>,
         budget: &mut ProjectionBudget<'_>,
-    ) -> Result<Self, ExactTypeProjectionError> {
+        key_policy: CollectionKeyErrorPolicy,
+    ) -> Result<Self, (ExactTypeProjectionError, bool)> {
         let mut rows = rows.into_iter().peekable();
         let Some((_, first)) = rows
             .peek()
             .map(|(index, row)| (*index, &row.structural_node))
         else {
-            return self.empty_source_join(package, budget);
+            return self
+                .empty_source_join(package, budget)
+                .map_err(|error| (error, false));
         };
-        let mut selected = self.begin_source_join(package, budget, first)?;
+        let mut selected = self
+            .begin_source_join(package, budget, first)
+            .map_err(|error| (error, false))?;
+        let mut collection_key_mismatch = false;
         (|| {
             let mut edited = selected
                 .source_collections
@@ -2690,7 +2790,14 @@ impl SelectedExactIdentities {
                 .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
             for (_, row) in rows {
                 let id = &row.structural_node;
-                validate_source_collection_row(package, &row, id, budget)?;
+                validate_source_collection_row(
+                    package,
+                    &row,
+                    id,
+                    budget,
+                    key_policy,
+                    &mut collection_key_mismatch,
+                )?;
                 if edited.contains_key(id) {
                     return Err(source_collection_error(
                         id,
@@ -2709,6 +2816,26 @@ impl SelectedExactIdentities {
                 .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?;
             Ok(selected)
         })()
+        .map_err(|error| (error, collection_key_mismatch))
+    }
+
+    /// Monitor closure joins preserve a typed key refusal for the caller.
+    pub(super) fn with_monitor_source_collection_rows_ref_bounded<'r>(
+        &self,
+        package: &CheckedPackageV2,
+        rows: impl IntoIterator<Item = (usize, &'r SelectedSourceCollectionRow)>,
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<Self, (ExactTypeProjectionBoundedError, bool)> {
+        let mut budget = bounded_projection_budget(bounds, storage);
+        self.with_indexed_source_collection_claims(
+            package,
+            rows.into_iter()
+                .map(|(index, row)| (index, storage::RowClaim::Borrowed(row))),
+            &mut budget,
+            CollectionKeyErrorPolicy::TypedCollectionKey,
+        )
+        .map_err(|(error, key_mismatch)| (bounded_projection_error(error), key_mismatch))
     }
 
     /// Structurally joined collection rows, keyed by final emitted type node.
@@ -4177,7 +4304,14 @@ fn project_source_collection(
     let mut seen = storage::LeasedVec::with_capacity(work.storage(), 0)
         .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
     loop {
-        validate_source_collection_row(package, row, requested, work)?;
+        validate_source_collection_row(
+            package,
+            row,
+            requested,
+            work,
+            CollectionKeyErrorPolicy::ExactIdentity,
+            &mut false,
+        )?;
         if !seen
             .insert_unique(&row.structural_node)
             .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?
@@ -5077,8 +5211,10 @@ impl CheckedPackageV2 {
             storage::copy_node(requested, work.storage())
                 .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?,
         );
+        let projected_type_id =
+            collection_row(original_type_id).map_or(original_type_id, |row| &row.base_node);
         let type_node = storage::Leased::new(
-            storage::copy_node(original_type_id, work.storage())
+            storage::copy_node(projected_type_id, work.storage())
                 .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?,
         );
         Ok(ExactTypeProjection {
@@ -5481,6 +5617,9 @@ mod tests {
                 node("json_object","scalar_type","json_object","json_object",empty.clone()),
                 map("bytes-map","bytes"),
                 map("json-map","json_object"),
+                node("sequence","composite_type","sequence","sequence",
+                    json!({"term":"aggregate","members":[{"term":"reference","target":id("boolean")}]})
+                ),
                 node("uuid","scalar_type","uuid","uuid",empty.clone()),
                 node("timestamp","scalar_type","timestamp","timestamp",empty.clone()),
                 range("range1000","0","1000"),
@@ -5610,6 +5749,38 @@ mod tests {
                 ))
             ));
         }
+    }
+
+    #[trace("FR-352-AC-21")]
+    #[test]
+    fn missing_collection_element_precedes_an_extra_key_on_a_non_map_row() {
+        let package = fixture();
+        let identities = SelectedExactIdentities::empty();
+        let bounds = crate::exact_fixture::bounds();
+        let storage = crate::exact_fixture::storage();
+        let sequence = checked_id("sequence");
+        let row = SelectedSourceCollectionRow {
+            structural_node: sequence.clone(),
+            base_node: sequence.clone(),
+            key_node: Some(checked_id("bytes")),
+            element_node: checked_id("missing-element"),
+            value_type: crate::exact_fixture::collection(CollectionType::new(
+                CollectionKind::Sequence,
+                ValueType::Boolean,
+                None,
+            ))
+            .into(),
+        };
+        let error = identities
+            .with_source_collection_rows_bounded(&package, [row], &bounds, &storage)
+            .expect_err("the missing element keeps its original Exact refusal precedence");
+        assert!(matches!(
+            error,
+            ExactTypeProjectionBoundedError::Refused(ExactTypeProjectionError {
+                code: ExactTypeProjectionErrorCode::UnknownNode,
+                ..
+            })
+        ));
     }
 
     #[test]

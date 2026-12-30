@@ -19,7 +19,6 @@ use crate::checked_package::v2::{
     SelectedSourceUnitRow, SelectedTupleDeclarationRow, SelectedTypeDeclarations,
     SelectedTypeDeclarationsBoundedError,
 };
-use filament_exact::Stop;
 
 pub(super) struct ReachedProducerRows<'a> {
     pub(super) declarations: &'a [SelectedExactDeclarationRow],
@@ -187,10 +186,25 @@ fn model_identity_reached(
 }
 
 impl CheckedMonitorPlanRef<'_> {
+    fn require_enum_bounded(
+        required_enums: &mut storage::LeasedVec<CheckedNodeId>,
+        id: &CheckedNodeId,
+        storage_budget: &filament_exact::StorageBudget,
+    ) -> Result<(), SelectedMonitorTypeClosureBoundedError> {
+        let (id, lease) = storage::copy_node(id, storage_budget)
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        required_enums
+            .push(id)
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        required_enums.retain_payload(lease);
+        Ok(())
+    }
+
     fn follow_member_type_bounded(
         &self,
         mut member: &MemberType,
         pending: &mut storage::LeasedVec<storage::Leased<CheckedNodeId>>,
+        required_enums: &mut storage::LeasedVec<CheckedNodeId>,
         bounds: &filament_exact::Bounds,
         storage_budget: &filament_exact::StorageBudget,
         at: &CheckedNodeId,
@@ -201,9 +215,18 @@ impl CheckedMonitorPlanRef<'_> {
                 MemberType::Reference(id)
                 | MemberType::Record(id)
                 | MemberType::Tuple(id)
-                | MemberType::Variant(id)
                 | MemberType::Quantity(id)
                 | MemberType::CarriedRational(_, id) => {
+                    pending
+                        .push(storage::Leased::new(
+                            storage::copy_node(id, storage_budget)
+                                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?,
+                        ))
+                        .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+                    break;
+                }
+                MemberType::Variant(id) => {
+                    Self::require_enum_bounded(required_enums, id, storage_budget)?;
                     pending
                         .push(storage::Leased::new(
                             storage::copy_node(id, storage_budget)
@@ -226,6 +249,7 @@ impl CheckedMonitorPlanRef<'_> {
             Item = crate::checked_package::v2::model_fields::SelectedRecordField<'a>,
         >,
         pending: &mut storage::LeasedVec<storage::Leased<CheckedNodeId>>,
+        required_enums: &mut storage::LeasedVec<CheckedNodeId>,
         bounds: &filament_exact::Bounds,
         storage_budget: &filament_exact::StorageBudget,
         at: &CheckedNodeId,
@@ -238,15 +262,23 @@ impl CheckedMonitorPlanRef<'_> {
                 break;
             };
             if let Some(member) = field.member_type {
-                self.follow_member_type_bounded(member, pending, bounds, storage_budget, at)?;
+                self.follow_member_type_bounded(
+                    member,
+                    pending,
+                    required_enums,
+                    bounds,
+                    storage_budget,
+                    at,
+                )?;
             }
         }
         Ok(())
     }
 
-    fn followed_model_nodes_bounded(
-        &self,
+    fn followed_model_nodes_bounded<'p>(
+        &'p self,
         reached: &mut storage::LeasedVec<CheckedNodeId>,
+        required_enums: &mut storage::LeasedVec<CheckedNodeId>,
         bounds: &filament_exact::Bounds,
         storage_budget: &filament_exact::StorageBudget,
     ) -> Result<(), SelectedMonitorTypeClosureBoundedError> {
@@ -340,6 +372,7 @@ impl CheckedMonitorPlanRef<'_> {
                     self.follow_member_type_bounded(
                         &member,
                         &mut pending,
+                        required_enums,
                         bounds,
                         storage_budget,
                         &id,
@@ -347,6 +380,7 @@ impl CheckedMonitorPlanRef<'_> {
                 }
             }
             if declaration.form == DeclarationForm::VariantType {
+                Self::require_enum_bounded(required_enums, &canonical.node_id, storage_budget)?;
                 let cases = model
                     .variant_types
                     .get(&declaration.node)
@@ -361,6 +395,7 @@ impl CheckedMonitorPlanRef<'_> {
                         self.follow_member_type_bounded(
                             &member,
                             &mut pending,
+                            required_enums,
                             bounds,
                             storage_budget,
                             &id,
@@ -396,14 +431,28 @@ impl CheckedMonitorPlanRef<'_> {
                         .models
                         .selected_record_fields(&id)
                         .ok_or_else(|| unresolved_bounded(&id, bounds, storage_budget))?;
-                    self.follow_fields_bounded(fields, &mut pending, bounds, storage_budget, &id)?;
+                    self.follow_fields_bounded(
+                        fields,
+                        &mut pending,
+                        required_enums,
+                        bounds,
+                        storage_budget,
+                        &id,
+                    )?;
                 } else {
                     let (_, fields) = self
                         .package
                         .models
                         .selected_object_fields(&id)
                         .ok_or_else(|| unresolved_bounded(&id, bounds, storage_budget))?;
-                    self.follow_fields_bounded(fields, &mut pending, bounds, storage_budget, &id)?;
+                    self.follow_fields_bounded(
+                        fields,
+                        &mut pending,
+                        required_enums,
+                        bounds,
+                        storage_budget,
+                        &id,
+                    )?;
                 }
                 if declaration.form == DeclarationForm::ObjectType {
                     for operation in &bearing.operations {
@@ -416,6 +465,7 @@ impl CheckedMonitorPlanRef<'_> {
                                 self.follow_member_type_bounded(
                                     &member,
                                     &mut pending,
+                                    required_enums,
                                     bounds,
                                     storage_budget,
                                     &id,
@@ -430,6 +480,7 @@ impl CheckedMonitorPlanRef<'_> {
                                 self.follow_member_type_bounded(
                                     &member,
                                     &mut pending,
+                                    required_enums,
                                     bounds,
                                     storage_budget,
                                     &id,
@@ -478,7 +529,14 @@ impl CheckedMonitorPlanRef<'_> {
             })?;
         let mut reached = graph.nodes;
         reached.sort_by(Ord::cmp);
-        self.followed_model_nodes_bounded(&mut reached, bounds, storage_budget)?;
+        let mut required_enums = storage::LeasedVec::with_capacity(storage_budget, 0)
+            .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        self.followed_model_nodes_bounded(
+            &mut reached,
+            &mut required_enums,
+            bounds,
+            storage_budget,
+        )?;
 
         let mut declarations = storage::LeasedVec::with_capacity(storage_budget, 0)
             .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
@@ -531,17 +589,36 @@ impl CheckedMonitorPlanRef<'_> {
         )
         .map_err(exact_bounded_error)?;
         let identities = identities
-            .with_admitted_model_enum_rows_bounded(
+            .with_admitted_reached_model_enum_rows_bounded(
                 self.package,
                 crate::SelectedModelEnumRows {
                     declarations: rows.enum_declarations,
                     members: rows.enum_members,
                     shapes: rows.enum_shapes,
                 },
+                required_enums.iter(),
                 bounds,
                 storage_budget,
             )
-            .map_err(exact_bounded_error)?;
+            .map_err(|error| match exact_bounded_error(error) {
+                SelectedMonitorTypeClosureBoundedError::Refused(error)
+                    if error.code
+                        == SelectedMonitorTypeClosureErrorCode::Exact(
+                            crate::ExactTypeProjectionErrorCode::UnavailableIdentityWitness,
+                        ) =>
+                {
+                    SelectedMonitorTypeClosureBoundedError::Refused(
+                        SelectedMonitorTypeClosureError {
+                            code: SelectedMonitorTypeClosureErrorCode::ModelEnum(
+                                crate::SelectedModelEnumErrorCode::UnavailableWitness,
+                            ),
+                            at: error.at,
+                            occurrence: None,
+                        },
+                    )
+                }
+                other => other,
+            })?;
         let identities = identities
             .with_model_union_rows_reached_set_bounded(
                 self.package,
@@ -563,8 +640,17 @@ impl CheckedMonitorPlanRef<'_> {
                 storage_budget,
             )
             .map_err(types_bounded_error)?;
-        let enums = storage::LeasedVec::with_capacity(storage_budget, 0)
+        let mut enums = storage::LeasedVec::with_capacity(storage_budget, 0)
             .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+        for row in identities.model_enum_rows() {
+            let (row, lease) = storage::RowCopy::new(storage_budget)
+                .and_then(|copy| copy.model_enum(row))
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            enums
+                .push(row)
+                .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
+            enums.retain_payload(lease);
+        }
         Ok(ReachedModelRead {
             types,
             enums,
@@ -669,7 +755,7 @@ pub(super) mod tests {
         SelectedMonitorTypeClosureBoundedError, SelectedMonitorTypeClosureErrorCode,
     };
     use filament_exact::{
-        CollectionKind, CollectionType, MemberOwner, NodeKey, PathSegment, Presence, UnitId,
+        CollectionKind, CollectionType, MemberOwner, NodeKey, PathSegment, Presence, Stop, UnitId,
         ValueType,
     };
     use filament_semantic_value::declaration::{EqualityOperator, EqualitySchedule};
@@ -956,24 +1042,29 @@ pub(super) mod tests {
                 "the state sequence names an existing declared activation record"
             );
             let boolean = monitor_plan_fixtures::find(&wire, "boolean");
-            let append_map = |wire: &mut serde_json::Value, value: &serde_json::Value| {
-                let key_position = monitor_plan_fixtures::position(wire, &text);
+            let append_map = |wire: &mut serde_json::Value,
+                              key: &serde_json::Value,
+                              value: &serde_json::Value| {
+                let key_position = monitor_plan_fixtures::position(wire, key);
                 let value_position = monitor_plan_fixtures::position(wire, value);
                 let id = serde_json::json!({"package":wire["name"],
                     "path":["composite_type","map",{"node":key_position},{"node":value_position}],
                     "ordinal":0});
+                let mut dependencies = vec![key.clone(), value.clone()];
+                dependencies.dedup();
                 wire["semantic_graph"]["nodes"].as_array_mut().unwrap().push(serde_json::json!({
                     "schema_version":"filament.checked-semantic-graph/v2", "node_id":id,
                     "node_tag":"composite_type", "semantic_form":"map", "semantic_type":id,
-                    "dependencies":[text,value], "occurrences":[{"role":"type","ordinal":0}],
+                    "dependencies":dependencies, "occurrences":[{"role":"type","ordinal":0}],
                     "body":{"term":"aggregate","members":[
-                        {"term":"binding","name":"key","value":{"term":"reference","target":text}},
+                        {"term":"binding","name":"key","value":{"term":"reference","target":key}},
                         {"term":"binding","name":"value","value":{"term":"reference","target":value}}
                     ]}}));
                 id
             };
-            let map = append_map(&mut wire, &activation);
-            let _unrelated = append_map(&mut wire, &boolean);
+            let map = append_map(&mut wire, &text, &activation);
+            let _unrelated = append_map(&mut wire, &text, &boolean);
+            let same_key_value_map = append_map(&mut wire, &boolean, &boolean);
             let inputs = wire["semantic_graph"]["nodes"]
                 .as_array_mut()
                 .unwrap()
@@ -988,6 +1079,17 @@ pub(super) mod tests {
                     monitor_plan_fixtures::reference(&map),
                 ));
             inputs["dependencies"].as_array_mut().unwrap().push(map);
+            inputs["body"]["members"]
+                .as_array_mut()
+                .unwrap()
+                .push(monitor_plan_fixtures::binding(
+                    "by_boolean",
+                    monitor_plan_fixtures::reference(&same_key_value_map),
+                ));
+            inputs["dependencies"]
+                .as_array_mut()
+                .unwrap()
+                .push(same_key_value_map);
         }
         if model_tick_unit {
             document["dimensions"][0]["name"] = serde_json::json!("Time");
@@ -1520,7 +1622,7 @@ pub(super) mod tests {
                 )
                 .expect_err("storage below the retained bytes");
             assert!(matches!(
-                error,
+                &error,
                 SelectedMonitorTypeClosureBoundedError::Stopped(_)
             ));
             assert_eq!(short.live(), 0, "a stopped read holds nothing");
@@ -2383,7 +2485,13 @@ pub(super) mod tests {
                         element_node: value.clone(),
                         value_type: crate::exact_fixture::map(
                             filament_exact::MapType::new(
-                                filament_exact::ValueType::String,
+                                if package.node_kind(key)
+                                    == Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean))
+                                {
+                                    ValueType::Boolean
+                                } else {
+                                    ValueType::String
+                                },
                                 ValueType::Integer,
                                 None,
                             )
@@ -2424,8 +2532,23 @@ pub(super) mod tests {
                 });
             row.value_type = if row.key_node.is_some() {
                 crate::exact_fixture::map(
-                    filament_exact::MapType::new(filament_exact::ValueType::String, value, None)
-                        .expect("a string map key is a leaf"),
+                    filament_exact::MapType::new(
+                        row.key_node
+                            .as_ref()
+                            .map(|key| {
+                                if package.node_kind(key)
+                                    == Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean))
+                                {
+                                    ValueType::Boolean
+                                } else {
+                                    ValueType::String
+                                }
+                            })
+                            .expect("map key"),
+                        value,
+                        None,
+                    )
+                    .expect("a scalar map key is a leaf"),
                 )
             } else {
                 crate::exact_fixture::collection(CollectionType::new(
@@ -3441,7 +3564,7 @@ pub(super) mod tests {
         );
         let variant = crate::exact_fixture::variant(declaration.node_key.clone(), "Gold").unwrap();
         let shape = SelectedModelEnumShapeRow {
-            structural_node: enum_node,
+            structural_node: enum_node.clone(),
             node_key: declaration.node_key.clone(),
             selected_document: declaration.selected_document.clone(),
             original_identity: declaration.original_identity.clone(),
@@ -3454,9 +3577,45 @@ pub(super) mod tests {
                 variant,
             }],
         };
-        let enum_declarations = [declaration];
-        let enum_members = [member];
-        let enum_shapes = [shape];
+        let unrelated = package
+            .resolved_graph()
+            .nodes
+            .iter()
+            .map(|node| node.node_id.clone())
+            .find(|node| node != &enum_node)
+            .expect("an unrelated graph node exists");
+        let enum_declarations = vec![
+            declaration.clone(),
+            SelectedModelEnumDeclarationRow::new(
+                unrelated.clone(),
+                "foreign-document",
+                "not-an-enum",
+                key("unrelated-enum"),
+            ),
+        ];
+        let enum_members = vec![
+            member.clone(),
+            SelectedModelEnumMemberRow::new(
+                unrelated.clone(),
+                unrelated.clone(),
+                "foreign-document",
+                "not-an-enum",
+                "not-a-member",
+                "unexpected-case",
+                key("unrelated-member"),
+            ),
+        ];
+        let enum_shapes = vec![
+            shape,
+            SelectedModelEnumShapeRow {
+                structural_node: unrelated,
+                node_key: key("unrelated-shape"),
+                selected_document: "foreign-document".into(),
+                original_identity: "not-an-enum".into(),
+                shape: crate::exact_fixture::enum_shape(false, []),
+                cases: Vec::new(),
+            },
+        ];
         let plan = package.monitor_plans().next().unwrap();
         let bounds = crate::exact_fixture::bounds();
         let read = |storage: &filament_exact::StorageBudget| {
@@ -3477,7 +3636,7 @@ pub(super) mod tests {
         };
         let storage = crate::exact_fixture::storage();
         let complete = read(&storage).expect("reached enum shape");
-        assert_eq!(&*complete.enums, enum_shapes.as_slice());
+        assert_eq!(&*complete.enums, &enum_shapes[..1]);
         assert!(!complete.types.objects().is_empty());
         assert!(!complete.types.model_units().is_empty());
         let retained = storage.live();
@@ -3697,7 +3856,19 @@ pub(super) mod tests {
                 .source_collection_rows()
                 .filter(|row| row.key_node.is_some())
                 .collect();
-            assert_eq!(maps, vec![row]);
+            assert!(maps.contains(&row));
+            assert_eq!(maps.len(), 2, "both reached map rows are retained");
+            let same_id_map = maps
+                .iter()
+                .find(|row| row.key_node.as_ref() == Some(&row.element_node))
+                .expect("the reached boolean map has the same key and value identity");
+            assert_eq!(
+                same_id_map.value_type.as_ref(),
+                &crate::exact_fixture::map(
+                    filament_exact::MapType::new(ValueType::Boolean, ValueType::Boolean, None)
+                        .expect("boolean map key is a leaf")
+                )
+            );
             let member = closure
                 .identities()
                 .source_record_rows()
@@ -3776,6 +3947,7 @@ pub(super) mod tests {
                     .find(|item| item.structural_node == row)
                     .unwrap();
                 map.key_node = mismatch.then(|| map.element_node.clone());
+                let row_snapshot = map.clone();
                 let error = plan
                     .project_selected_type_closure_bounded(
                         rows.view(),
@@ -3788,10 +3960,69 @@ pub(super) mod tests {
                 };
                 assert_eq!(
                     error.code,
-                    SelectedMonitorTypeClosureErrorCode::CollectionKey
+                    SelectedMonitorTypeClosureErrorCode::CollectionKey,
+                    "mismatch={mismatch}, at={:?}, row={row_snapshot:#?}",
+                    error.at
                 );
                 assert_eq!(error.at.as_deref(), Some(&row));
             }
+            let mut rows = Rows::new(&package);
+            let map = rows
+                .collections
+                .iter_mut()
+                .find(|row| row.key_node.as_ref() == Some(&row.element_node))
+                .expect("reached same-ID map row");
+            let row = map.structural_node.clone();
+            map.value_type = ValueType::Boolean.into();
+            let error = plan
+                .project_selected_type_closure_bounded(
+                    rows.view(),
+                    &crate::exact_fixture::bounds(),
+                    &crate::exact_fixture::storage(),
+                )
+                .expect_err("same-ID key/value with a non-map value keeps the Exact mismatch");
+            let SelectedMonitorTypeClosureBoundedError::Refused(error) = error else {
+                panic!("non-map selected value must refuse")
+            };
+            assert_eq!(
+                error.code,
+                SelectedMonitorTypeClosureErrorCode::Exact(
+                    ExactTypeProjectionErrorCode::MismatchedIdentityWitness
+                )
+            );
+            assert_eq!(error.at.as_deref(), Some(&row));
+            let mut rows = Rows::new(&package);
+            let reached_map = rows.reached_map().clone();
+            let admitted_key = reached_map.key_node.as_ref().expect("map key");
+            let foreign_key = package
+                .resolved_graph()
+                .nodes
+                .iter()
+                .map(|node| &node.node_id)
+                .find(|id| *id != admitted_key && *id != &reached_map.element_node)
+                .expect("a third admitted node exists")
+                .clone();
+            let map = rows
+                .collections
+                .iter_mut()
+                .find(|item| item.structural_node == reached_map.structural_node)
+                .expect("reached map row");
+            map.key_node = Some(foreign_key);
+            let error = plan
+                .project_selected_type_closure_bounded(
+                    rows.view(),
+                    &crate::exact_fixture::bounds(),
+                    &crate::exact_fixture::storage(),
+                )
+                .expect_err("a foreign producer key disagrees with the admitted map key edge");
+            let SelectedMonitorTypeClosureBoundedError::Refused(error) = error else {
+                panic!("foreign map key must refuse")
+            };
+            assert_eq!(
+                error.code,
+                SelectedMonitorTypeClosureErrorCode::CollectionKey
+            );
+            assert_eq!(error.at.as_deref(), Some(&reached_map.structural_node));
             let mut rows = Rows::new(&package);
             rows.collections[0].key_node = None;
             let closure = plan
@@ -3829,6 +4060,79 @@ pub(super) mod tests {
                 SelectedMonitorTypeClosureErrorCode::CollectionKey
             );
             assert_eq!(error.at.as_deref(), Some(&node));
+
+            let mut rows = Rows::new(&package);
+            let key = rows.reached_map().key_node.clone();
+            let unary = rows
+                .collections
+                .iter_mut()
+                .find(|row| row.key_node.is_none())
+                .expect("ordinary sequence");
+            let node = unary.structural_node.clone();
+            unary.key_node = key;
+            let mut missing_element = unary.element_node.clone();
+            missing_element.ordinal = missing_element.ordinal.saturating_add(10_000);
+            unary.element_node = missing_element;
+            let error = plan
+                .project_selected_type_closure_bounded(
+                    rows.view(),
+                    &crate::exact_fixture::bounds(),
+                    &crate::exact_fixture::storage(),
+                )
+                .expect_err("typed policy keeps the extra-key refusal before missing element");
+            let SelectedMonitorTypeClosureBoundedError::Refused(error) = error else {
+                panic!("typed extra-key refusal must be semantic")
+            };
+            assert_eq!(
+                error.code,
+                SelectedMonitorTypeClosureErrorCode::CollectionKey
+            );
+            assert_eq!(error.at.as_deref(), Some(&node));
+
+            // An earlier invalid base points at a scalar declaration. A
+            // later row's forged key aliases that locus, but cannot change
+            // the earlier validator's exact mismatch classification.
+            let mut rows = Rows::new(&package);
+            let map_index = rows
+                .collections
+                .iter()
+                .position(|row| row.structural_node == rows.reached_map().structural_node)
+                .expect("the reached map row");
+            let scalar = package
+                .resolved_graph()
+                .nodes
+                .iter()
+                .map(|node| &node.node_id)
+                .find(|id| matches!(package.node_kind(id), Some(CheckedNodeKind::ScalarType(_))))
+                .expect("a scalar declaration in the admitted graph")
+                .clone();
+            let mut early_bad_row = rows.collections.remove(map_index);
+            early_bad_row.base_node = scalar.clone();
+            rows.collections.insert(0, early_bad_row);
+            let later_row = rows
+                .collections
+                .iter_mut()
+                .skip(1)
+                .find(|row| row.key_node.is_none())
+                .expect("a later ordinary collection row");
+            later_row.key_node = Some(scalar.clone());
+            let error = plan
+                .project_selected_type_closure_bounded(
+                    rows.view(),
+                    &crate::exact_fixture::bounds(),
+                    &crate::exact_fixture::storage(),
+                )
+                .expect_err("the first row has a non-key identity mismatch");
+            let SelectedMonitorTypeClosureBoundedError::Refused(error) = error else {
+                panic!("the earlier base mismatch must refuse")
+            };
+            assert_eq!(
+                error.code,
+                SelectedMonitorTypeClosureErrorCode::Exact(
+                    ExactTypeProjectionErrorCode::MismatchedIdentityWitness
+                )
+            );
+            assert_eq!(error.at.as_deref(), Some(&scalar));
         }
         #[trace("TC-473", "FR-357-AC-20")]
         #[test]
@@ -3867,11 +4171,12 @@ pub(super) mod tests {
             );
             let zero =
                 filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
+            let zero_bounds = crate::exact_fixture::bounds();
             let mut zero_result = None;
             let zero_allocations = allocation_counter::measure(|| {
                 zero_result = Some(plan.project_selected_type_closure_bounded(
                     rows.view(),
-                    &crate::exact_fixture::bounds(),
+                    &zero_bounds,
                     &zero,
                 ));
             });
@@ -3881,6 +4186,7 @@ pub(super) mod tests {
                 error,
                 SelectedMonitorTypeClosureBoundedError::Stopped(_)
             ));
+            drop(error);
             assert_eq!(zero.live(), 0);
         }
     }

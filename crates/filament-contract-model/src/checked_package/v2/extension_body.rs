@@ -31,8 +31,18 @@ pub(super) fn read_body<'a, V: TermSource<'a>>(
         let bytes = size_of::<CheckedPackageRefusal>()
             + size_of::<CheckedPackageRefusalLocation>()
             + at.pointer_len();
-        match sink.reserve(bytes as u128, site.form("diagnostic")) {
-            Ok(()) => ValidationFailure::refused(Code::MalformedWire, at.build()),
+        let wrapper = match CheckedPackageRefusal::building_storage_bytes() {
+            Ok(bytes) => bytes,
+            Err(stop) => return ValidationFailure::Stopped(stop),
+        };
+        let total = bytes.saturating_add(wrapper as usize);
+        match sink.reserve(total as u128, site.form("diagnostic")) {
+            Ok(()) => match sink.take(total as u64) {
+                Some(storage) => ValidationFailure::refused(Code::MalformedWire, at.build())
+                    .retain_building_storage(storage)
+                    .unwrap_or_else(ValidationFailure::Stopped),
+                None => sink.denial(),
+            },
             Err(_) => sink.denial(),
         }
     };
@@ -145,7 +155,7 @@ mod storage_tests {
         assert_eq!(allocated, 0);
         assert_eq!(budget.live(), 0);
         let (result, budget, _) = run(&malformed, u64::MAX);
-        let Err(ValidationFailure::Refused(refusal)) = result else {
+        let Err(ValidationFailure::Refused(refusal)) = &result else {
             panic!("closed shape refuses");
         };
         assert_eq!(refusal.code, Code::MalformedWire);
@@ -157,7 +167,7 @@ mod storage_tests {
         let held = budget.live();
         assert!(held > 0);
         let storage = budget.clone();
-        drop(refusal);
+        drop(result);
         drop(budget);
         assert_eq!(storage.live(), 0);
         let (result, budget, _) = run(&malformed, held);

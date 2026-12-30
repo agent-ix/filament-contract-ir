@@ -16,6 +16,8 @@ struct Outcome {
     /// The read ended on the live storage bound.
     storage_stopped: bool,
     allocated: u64,
+    /// Highest live storage reservation reached during the read.
+    peak_live: u64,
     /// Bytes the caller's storage owner still holds once the context drops.
     live_after_drop: u64,
 }
@@ -50,6 +52,7 @@ fn run(document: &Value, allowance: u64) -> Outcome {
         admitted,
         storage_stopped,
         allocated: measured.bytes_total,
+        peak_live: storage.peak_live(),
         live_after_drop: storage.live(),
     }
 }
@@ -188,17 +191,22 @@ fn population_keys_are_reserved_before_both_retained_copies_are_allocated() {
     assert!(unlimited.admitted);
     assert_eq!(unlimited.live_after_drop, 0);
     assert_eq!(run(&selected, u64::MAX), unlimited, "the read repeats");
-    let needed = needed(&selected);
-    assert!(needed > 0, "the read holds live storage");
-    let exact = run(&selected, needed);
-    assert!(exact.admitted, "the needed bound admits the same read");
+    let expected_peak = needed(&selected);
+    assert!(expected_peak > 0, "the read holds live storage");
+    let exact = run(&selected, expected_peak);
+    assert!(
+        exact.admitted,
+        "the independently found minimum bound admits"
+    );
+    assert_eq!(unlimited.peak_live, expected_peak);
+    assert_eq!(exact.peak_live, expected_peak);
     assert_eq!(exact.live_after_drop, 0);
-    let short = run(&selected, needed - 1);
+    let short = run(&selected, expected_peak - 1);
     assert!(!short.admitted, "one byte short must stop the read");
     assert!(short.storage_stopped, "the stop is the live storage bound");
     assert_eq!(short.live_after_drop, 0);
     assert_eq!(
-        run(&selected, needed - 1),
+        run(&selected, expected_peak - 1),
         short,
         "the short read repeats its stop"
     );
@@ -212,7 +220,7 @@ fn population_keys_are_reserved_before_both_retained_copies_are_allocated() {
 #[derive(Debug, Eq, PartialEq)]
 struct PopulationFaultOutcome {
     failure: ValidationFailure,
-    live_after_drop: u64,
+    live_while_held: u64,
 }
 
 /// Runs the actual selected-model read and its public refusal projection.
@@ -240,7 +248,7 @@ fn run_population_fault(document: &Value, allowance: u64) -> PopulationFaultOutc
     .expect_err("the malformed population refuses");
     PopulationFaultOutcome {
         failure,
-        live_after_drop: storage.live(),
+        live_while_held: storage.live(),
     }
 }
 
@@ -319,7 +327,7 @@ fn bare_population_faults_refuse_with_one_owner_locus_and_stop_on_storage() {
         assert!(refusal.contract_version.is_none(), "{name}");
         assert!(refusal.extension_detail.is_none(), "{name}");
         assert!(refusal.protocol_detail.is_none(), "{name}");
-        assert_eq!(unlimited.live_after_drop, 0, "{name}");
+        assert!(unlimited.live_while_held > 0, "{name}: refusal lease");
         assert_eq!(
             run_population_fault(&document, u64::MAX),
             unlimited,
@@ -334,7 +342,7 @@ fn bare_population_faults_refuse_with_one_owner_locus_and_stop_on_storage() {
             ),
             "{name}"
         );
-        assert_eq!(zero.live_after_drop, 0, "{name}");
+        assert_eq!(zero.live_while_held, 0, "{name}");
         assert_eq!(
             run_population_fault(&document, 0),
             zero,

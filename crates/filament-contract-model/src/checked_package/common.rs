@@ -39,6 +39,20 @@ pub(super) enum ValidationFailure {
 }
 
 impl ValidationFailure {
+    /// Keep a diagnostic reservation with a refusal that can still be enriched
+    /// by later read stages.
+    pub(super) fn retain_building_storage(
+        self,
+        storage: filament_exact::StorageLease,
+    ) -> Result<Self, filament_exact::Stop> {
+        match self {
+            Self::Refused(mut refusal) => refusal
+                .with_building_storage(storage)
+                .map(|()| Self::Refused(refusal)),
+            other => Ok(other),
+        }
+    }
+
     /// A refusal about the value at `path`.
     pub(super) fn refused(code: CheckedPackageRefusalCode, path: JsonPointer) -> Self {
         Self::Refused(Box::new(CheckedPackageRefusal::new(RefusalFields {
@@ -1945,8 +1959,8 @@ mod tests {
     #[trace("TC-047", "FR-035-AC-37")]
     #[test]
     fn bounded_v1_term_walk_polls_a_sibling_that_needs_no_growth() {
-        use crate::checked_package::v2::{CheckedJson, PackageReadStage, ReadContext, TermNode};
         use super::{Ids, Site};
+        use crate::checked_package::v2::{CheckedJson, PackageReadStage, ReadContext, TermNode};
         use filament_exact::{CancelCause, Stop};
 
         let body = CheckedJson::from_serializable(&json!({

@@ -221,8 +221,25 @@ pub(in crate::checked_package) fn refuse_at(
     let bytes = (std::mem::size_of::<CheckedPackageRefusal>() as u128)
         .saturating_add(std::mem::size_of::<CheckedPackageRefusalLocation>() as u128)
         .saturating_add(at.pointer_len() as u128);
+    let wrapper = match CheckedPackageRefusal::building_storage_bytes() {
+        Ok(bytes) => bytes as u128,
+        Err(stop) => return ValidationFailure::Stopped(stop),
+    };
+    let bytes = bytes.saturating_add(wrapper);
+    let Ok(bytes_u64) = u64::try_from(bytes) else {
+        return ValidationFailure::Stopped(filament_exact::Stop::Physical(
+            filament_exact::PhysicalStop::Capacity {
+                requested: filament_exact::Needed::from_size(bytes),
+            },
+        ));
+    };
     match sink.reserve(bytes, site.form("diagnostic")) {
-        Ok(()) => ValidationFailure::refused(code, at.build()),
+        Ok(()) => match sink.take(bytes_u64) {
+            Some(storage) => ValidationFailure::refused(code, at.build())
+                .retain_building_storage(storage)
+                .unwrap_or_else(ValidationFailure::Stopped),
+            None => sink.denial(),
+        },
         Err(_) => sink.denial(),
     }
 }
@@ -350,6 +367,8 @@ pub(super) trait ChargeAt {
 
     /// The stop that ends the read after a refused charge.
     fn denial(&self) -> ValidationFailure;
+
+    fn take_storage(&self, bytes: u64) -> Option<filament_exact::StorageLease>;
 }
 
 impl<B: ReadStorage + ?Sized> ChargeAt for WalkBudget<'_, B> {
@@ -363,6 +382,10 @@ impl<B: ReadStorage + ?Sized> ChargeAt for WalkBudget<'_, B> {
 
     fn denial(&self) -> ValidationFailure {
         self.budget.borrow().denial()
+    }
+
+    fn take_storage(&self, bytes: u64) -> Option<filament_exact::StorageLease> {
+        super::read_charge::ReadStorage::take(&mut **self.budget.borrow_mut(), bytes)
     }
 }
 
@@ -400,6 +423,10 @@ impl ChargeAt for SinkCell<'_> {
 
     fn denial(&self) -> ValidationFailure {
         self.sink.borrow().denial()
+    }
+
+    fn take_storage(&self, bytes: u64) -> Option<filament_exact::StorageLease> {
+        self.sink.borrow_mut().take(bytes)
     }
 }
 

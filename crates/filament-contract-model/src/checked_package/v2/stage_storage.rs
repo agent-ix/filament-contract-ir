@@ -540,8 +540,9 @@ pub(super) fn first_repeat<K: Ord>(
         .min())
 }
 
-/// Admits `work` discrete visits for the value at `site`. A denial is the
-/// visit limit's `incomplete` at the site's pointer.
+/// Polls the caller's execution bounds at a validation step. The historical
+/// work count and site are retained at call sites for phase context only; they
+/// do not debit the public edge allowance or create a synthetic refusal.
 pub(super) fn work(
     cx: &mut ReadContext<'_>,
     site: &Site<'_>,
@@ -735,6 +736,33 @@ pub(super) fn refuse(
     site: &Site<'_>,
     refusal: Refusal<'_>,
 ) -> ValidationFailure {
+    let bytes = refusal.bytes();
+    let wrapper = match CheckedPackageRefusal::building_storage_bytes() {
+        Ok(bytes) => bytes as usize,
+        Err(stop) => return ValidationFailure::Stopped(stop),
+    };
+    let Some(total) = bytes.checked_add(wrapper) else {
+        return ValidationFailure::Stopped(Stop::Physical(PhysicalStop::Capacity {
+            requested: Needed::from_size((bytes as u128).saturating_add(wrapper as u128)),
+        }));
+    };
+    if let Err(stop) = diagnostic(cx, site, total) {
+        return stop;
+    }
+    let lease = cx.take_read_allocation(total as u64);
+    refusal
+        .build()
+        .retain_building_storage(lease)
+        .unwrap_or_else(ValidationFailure::Stopped)
+}
+
+/// A refusal whose caller owns only a temporary comparison reservation and
+/// explicitly releases that reservation before returning its diagnostic.
+pub(super) fn refuse_temporary(
+    cx: &mut ReadContext<'_>,
+    site: &Site<'_>,
+    refusal: Refusal<'_>,
+) -> ValidationFailure {
     if let Err(stop) = diagnostic(cx, site, refusal.bytes()) {
         return stop;
     }
@@ -751,18 +779,26 @@ pub(super) fn refuse_bounded(
     if let Err(stop) = bounds.poll() {
         return ValidationFailure::Stopped(stop);
     }
+    let wrapper = match CheckedPackageRefusal::building_storage_bytes() {
+        Ok(bytes) => bytes as usize,
+        Err(stop) => return ValidationFailure::Stopped(stop),
+    };
     let requested_bytes = refusal.bytes();
-    let Ok(bytes) = u64::try_from(requested_bytes) else {
+    let Some(total_bytes) = requested_bytes.checked_add(wrapper) else {
         return ValidationFailure::Stopped(Stop::Physical(PhysicalStop::Allocation {
             requested_bytes,
         }));
     };
+    let Ok(bytes) = u64::try_from(total_bytes) else {
+        return ValidationFailure::Stopped(Stop::Physical(PhysicalStop::Allocation {
+            requested_bytes: total_bytes,
+        }));
+    };
     match storage.reserve(bytes) {
-        Ok(lease) => {
-            let failure = refusal.build();
-            drop(lease);
-            failure
-        }
+        Ok(lease) => refusal
+            .build()
+            .retain_building_storage(lease)
+            .unwrap_or_else(ValidationFailure::Stopped),
         Err(stop) => ValidationFailure::Stopped(stop),
     }
 }
@@ -774,13 +810,24 @@ pub(super) fn refuse_charged(
     site: super::read_charge::Site,
     refusal: Refusal<'_>,
 ) -> ValidationFailure {
+    let wrapper = match CheckedPackageRefusal::building_storage_bytes() {
+        Ok(bytes) => bytes,
+        Err(stop) => return ValidationFailure::Stopped(stop),
+    };
+    let total = refusal.bytes().saturating_add(wrapper as usize);
     if cx
-        .charge(site.form(DIAGNOSTIC_FORM), refusal.bytes() as u128)
+        .charge(site.form(DIAGNOSTIC_FORM), total as u128)
         .is_err()
     {
         return cx.denial();
     }
-    refusal.build()
+    let Some(lease) = cx.take_storage(total as u64) else {
+        return cx.denial();
+    };
+    refusal
+        .build()
+        .retain_building_storage(lease)
+        .unwrap_or_else(ValidationFailure::Stopped)
 }
 
 /// The position of `/semantic_graph/nodes/{position}` on the stack.
@@ -1093,38 +1140,6 @@ mod tests {
         assert_eq!(storage.live(), 0, "a stopped read leaves nothing live");
     }
 
-    #[trace("TC-472", "FR-038-AC-510")]
-    #[test]
-    fn work_denial_is_the_visit_limits_incomplete_at_the_site_pointer() {
-        let at = Path::root().key("operation_effects").index(0);
-        let site = Site::new(
-            PackageReadStage::OperationEffects,
-            0,
-            "operation_effects",
-            at,
-        );
-        // The denial names the site's pointer whatever the storage bound.
-        for storage_limit in [0, u64::MAX] {
-            let bounds = crate::exact_fixture::bounds();
-            let storage = filament_exact::StorageBudget::new(
-                filament_exact::StorageClass::Workspace,
-                storage_limit,
-            );
-            let stop = {
-                let mut cx = ReadContext::bounded(&bounds, &storage);
-                work(&mut cx, &site, 1).expect_err("no work is allowed")
-            };
-            let ValidationFailure::Incomplete(incomplete) = stop else {
-                panic!("a visit denial: {stop:?}");
-            };
-            assert_eq!(
-                incomplete.path.as_ref().map(JsonPointer::as_str),
-                Some("/operation_effects/0")
-            );
-            assert_eq!(storage.live(), 0);
-        }
-    }
-
     /// A graph of three nodes, the third an extension, with a source-map entry
     /// of two regions for the extension.
     fn extension_with_two_regions() -> (RawCheckedPackageWireV2, Vec<CheckedNodeKind>) {
@@ -1191,6 +1206,28 @@ mod tests {
         let storage = short.clone();
         drop(short);
         assert_eq!(storage.live(), 0, "a stopped read leaves nothing live");
+    }
+
+    #[trace("TC-472", "FR-038-AC-510")]
+    #[test]
+    fn bounded_refusal_keeps_its_wrapper_and_payload_lease_until_drop() {
+        let bounds = crate::exact_fixture::bounds();
+        let storage = crate::exact_fixture::storage();
+        let failure = super::refuse_bounded(
+            &bounds,
+            &storage,
+            Refusal::new(
+                CheckedPackageRefusalCode::InvalidPackage,
+                Path::root().key("diagnostic"),
+            ),
+        );
+        let ValidationFailure::Refused(refusal) = failure else {
+            panic!("the unbounded workspace admits this refusal: {failure:?}")
+        };
+        assert!(storage.live() > 0, "the returned refusal owns its lease");
+        let owner = storage.clone();
+        drop(refusal);
+        assert_eq!(owner.live(), 0, "dropping the refusal releases its lease");
     }
 
     /// The stages that order node ids reserve a table sized to the entries and

@@ -1937,9 +1937,8 @@ impl PartialEq for CheckedPackageV2 {
 
 impl Eq for CheckedPackageV2 {}
 
-/// The validation visits and live read storage of one read: a caller's
-/// context (the strict read), or a bounded context of its own (lowering and
-/// unit tests).
+/// The live read storage and kernel bounds for one read: a caller's context
+/// (the strict read), or a bounded context of its own (lowering and tests).
 pub(super) struct ReadContext<'b> {
     source: ContextSource,
     execution: native_join_budget::JoinExecution,
@@ -2053,12 +2052,14 @@ impl read_charge::ReadStorage for ReadContext<'_> {
     fn denial(&self) -> ValidationFailure {
         match &self.source {
             ContextSource::Bounded { stop, .. } => stop.clone().map_or_else(
-                || ValidationFailure::Stopped(
-                    self.execution
-                        .bounds
-                        .poll()
-                        .expect_err("bounded denial must retain its kernel stop"),
-                ),
+                || {
+                    ValidationFailure::Stopped(
+                        self.execution
+                            .bounds
+                            .poll()
+                            .expect_err("bounded denial must retain its kernel stop"),
+                    )
+                },
                 ValidationFailure::Stopped,
             ),
         }
@@ -2314,7 +2315,7 @@ impl<'b> ReadContext<'b> {
     pub(super) fn charge(
         &mut self,
         _work: u64,
-        at: impl FnOnce() -> JsonPointer,
+        _at: impl FnOnce() -> JsonPointer,
     ) -> Result<(), ValidationFailure> {
         if let Err(stop) = self.execution.bounds.poll() {
             if let ContextSource::Bounded { stop: recorded, .. } = &mut self.source {
@@ -2322,7 +2323,6 @@ impl<'b> ReadContext<'b> {
             }
             return Err(ValidationFailure::Stopped(stop));
         }
-        let _ = at;
         Ok(())
     }
 }
@@ -4954,7 +4954,8 @@ fn selected_body_document(
     body: &CheckedTerm,
     position: usize,
     cx: &mut ReadContext,
-) -> Result<filament_canonical::Document, ValidationFailure> {
+) -> Result<native_join_storage::Leased<filament_canonical::Document>, ValidationFailure> {
+    let allocation_mark = cx.read_allocation_mark();
     struct Reserving<'p, 'm> {
         cx: &'p mut ReadContext<'m>,
         site: read_charge::Site,
@@ -5005,8 +5006,15 @@ fn selected_body_document(
     {
         return Err(stop(&reserving));
     }
-    filament_canonical::read_exact_with_reservation(&held, u64::MAX, &mut reserving)
-        .map_err(|_| stop(&reserving))
+    let document = filament_canonical::read_exact_with_reservation(&held, u64::MAX, &mut reserving)
+        .map_err(|_| stop(&reserving))?;
+    let storage = reserving.cx.take_read_allocation(
+        reserving
+            .cx
+            .read_allocation_mark()
+            .saturating_sub(allocation_mark),
+    );
+    Ok(native_join_storage::Leased::new((document, storage)))
 }
 
 /// Compare a selected import's complete content after resolving each graph-
@@ -5742,14 +5750,7 @@ fn validate_graph<'w>(
     )?;
     extension::validate(wire, &kinds, &terms, &index, evidence, &owners, cx)?;
     let declarations = owners.index_charged(&mut Budget::node(cx, 0))?;
-    frame::validate_frame_semantics(
-        cx.retained(frames),
-        &graph.nodes,
-        &kinds,
-        &index,
-        &owners,
-        cx,
-    )?;
+    frame::validate_frame_semantics(&mut frames, &graph.nodes, &kinds, &index, &owners, cx)?;
     let imported_sources = state::validate_state(
         &graph.nodes,
         &kinds,
@@ -5865,7 +5866,15 @@ fn validate_graph<'w>(
         &owners,
         cx,
     )?;
-    validate_hyperproperties(&graph.nodes, &kinds, &index, &owners, &terms, &body_table, cx)?;
+    validate_hyperproperties(
+        &graph.nodes,
+        &kinds,
+        &index,
+        &owners,
+        &terms,
+        &body_table,
+        cx,
+    )?;
     refinement::validate_step_rows(
         &graph.nodes,
         &kinds,
@@ -7169,15 +7178,29 @@ mod tests {
                     let mut cx = super::ReadContext::bounded(&bounds, &storage);
                     validate_recursion_group_paths(&nodes, &mut cx)
                 };
-                assert_eq!(storage.live(), 0);
-                result
+                (result, storage)
             };
-            let result = run(u64::MAX);
+            let (result, storage) = run(u64::MAX);
             assert_eq!(result.is_err(), malformed);
-            let needed = smallest_allowance(|limit| run(limit) == result);
+            if malformed {
+                assert!(storage.live() > 0, "the refusal retains its diagnostic");
+            } else {
+                assert_eq!(storage.live(), 0);
+            }
+            let needed = smallest_allowance(|limit| run(limit).0 == result);
             assert!(needed > 0);
-            assert_eq!(run(needed), result);
-            assert!(workspace_limited(&run(needed - 1).unwrap_err()));
+            let (exact, exact_storage) = run(needed);
+            assert_eq!(exact, result);
+            if malformed {
+                assert!(exact_storage.live() > 0);
+            }
+            drop(exact);
+            assert_eq!(exact_storage.live(), 0);
+            drop(result);
+            assert_eq!(storage.live(), 0);
+            let (short, short_storage) = run(needed - 1);
+            assert!(workspace_limited(&short.unwrap_err()));
+            assert_eq!(short_storage.live(), 0);
         }
     }
 
@@ -8606,6 +8629,16 @@ mod namespace_fault_storage_tests {
         assert!(workspace_limited(&short));
         let (zero, zero_storage) = run(0);
         assert!(workspace_limited(&zero));
+        assert!(
+            ample.live() > 0,
+            "the expected refusal retains its diagnostic"
+        );
+        assert!(
+            exact_storage.live() > 0,
+            "the exact refusal retains its diagnostic"
+        );
+        drop(expected);
+        drop(exact);
         for storage in [ample, exact_storage, short_storage, zero_storage] {
             assert_eq!(storage.live(), 0);
         }
@@ -8667,12 +8700,22 @@ mod header_fault_storage_tests {
         assert!(needed > 0);
         let (exact, exact_storage) = run(needed);
         assert_eq!(exact, expected);
+        assert!(
+            exact_storage.live() > 0,
+            "the exact-bound refusal holds its diagnostic"
+        );
+        drop(exact);
+        assert_eq!(
+            exact_storage.live(),
+            0,
+            "the exact-bound refusal releases its diagnostic"
+        );
         for limit in [0, needed - 1] {
             let (short, storage) = run(limit);
             assert!(workspace_limited(&short.unwrap_err()));
             assert_eq!(storage.live(), 0);
         }
-        assert_eq!(exact_storage.live(), 0);
+        drop(expected);
         assert_eq!(ample.live(), 0);
     }
 }

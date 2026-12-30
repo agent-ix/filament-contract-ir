@@ -30,6 +30,23 @@ impl JoinExecution {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use crate::checked_package::shared::{CheckedPackageReadLimits, JsonPointer};
+
+    #[test]
+    fn reader_edge_limit_does_not_debit_validation_visits() {
+        let limits = CheckedPackageReadLimits {
+            edges: 0,
+            ..CheckedPackageReadLimits::bounded()
+        };
+        let mut context = super::super::ReadContext::for_reader(limits);
+        context
+            .charge(1, JsonPointer::root)
+            .expect("validation work is not a graph dependency edge");
+    }
+}
+
 /// Stable caller context identifying a native runtime step without owning a node.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativeJoinLocusSource {

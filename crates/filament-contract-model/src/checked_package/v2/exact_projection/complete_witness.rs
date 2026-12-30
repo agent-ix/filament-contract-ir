@@ -549,11 +549,14 @@ impl SelectedExactIdentities {
                 check_row_key(id, &row.structural_node, budget)?;
                 storage::preflight_value_type(&row.value_type, budget, &row.structural_node)?;
             }
-            scratch.with_indexed_source_collection_claims(
-                package,
-                self.source_collections.claims().enumerate(),
-                budget,
-            )?;
+            scratch
+                .with_indexed_source_collection_claims(
+                    package,
+                    self.source_collections.claims().enumerate(),
+                    budget,
+                    super::CollectionKeyErrorPolicy::ExactIdentity,
+                )
+                .map_err(|(error, _)| error)?;
         }
         Ok(())
     }

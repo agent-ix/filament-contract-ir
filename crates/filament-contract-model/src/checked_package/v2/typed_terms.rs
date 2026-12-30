@@ -3878,6 +3878,7 @@ impl Encode for CheckedTerm {
                             creates,
                             deletes,
                             deletes_scoped,
+                            ..
                         } => {
                             writer.name("term")?;
                             writer.string("frame")?;

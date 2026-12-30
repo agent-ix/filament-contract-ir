@@ -153,15 +153,14 @@ impl ContractPackageV1 {
         let Some(source_key) = self.source_key_for_wire(expression) else {
             return Ok(ContractGuardContextViewV1::Absent);
         };
-        let application_reached =
-            match self.reached_closure_indexed(&source_key, &index) {
-                Ok(ContractRootViewV1::Absent) => return Ok(ContractGuardContextViewV1::Absent),
-                Ok(ContractRootViewV1::NonLowered(record)) => {
-                    return Ok(ContractGuardContextViewV1::NonLowered(record));
-                }
-                Ok(ContractRootViewV1::Lowered(reached)) => reached,
-                Err(error) => return Err(ContractGuardContextErrorV1::ApplicationView(error)),
-            };
+        let application_reached = match self.reached_closure_indexed(&source_key, &index) {
+            Ok(ContractRootViewV1::Absent) => return Ok(ContractGuardContextViewV1::Absent),
+            Ok(ContractRootViewV1::NonLowered(record)) => {
+                return Ok(ContractGuardContextViewV1::NonLowered(record));
+            }
+            Ok(ContractRootViewV1::Lowered(reached)) => reached,
+            Err(error) => return Err(ContractGuardContextErrorV1::ApplicationView(error)),
+        };
         let application_source = index
             .sources
             .get(&application_reached.root.node_id)

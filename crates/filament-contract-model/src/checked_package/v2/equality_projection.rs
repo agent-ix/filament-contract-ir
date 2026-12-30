@@ -20,9 +20,9 @@ use super::{
 use crate::checked_package::common::ValidationFailure;
 use crate::checked_package::shared::{CheckedNodeId, CheckedOccurrence, CheckedSourceMapEntry};
 use filament_exact::{
-    Bounds, FloatType, IeeeWidth, Integer, IntegerInterval, Location, NodeKey, Rational,
-    RoundingMode, Stop, StorageBox, StorageBudget, StorageLease, TextProfile, TextType, UnitId,
-    ValueType,
+    Bounds, FloatType, IeeeWidth, Integer, IntegerInterval, Location, NodeKey, PathSegmentView,
+    Rational, RoundingMode, Stop, StorageBox, StorageBudget, StorageLease, TextProfile, TextType,
+    UnitId, ValueType,
 };
 use filament_semantic_value::declaration::{
     AdmittedEqualityDecision, EqualityDecisionDescriptor, EqualityEnumDeclarationDescriptor,
@@ -688,6 +688,32 @@ fn charge_work_amount(
 fn check_text(work: &EqualityBudget, value: &str) -> Result<(), AdmittedEqualityReadError> {
     native_join_storage::check_text_bytes(work.bounds(), value.len())
         .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))
+}
+
+fn check_node_key_text(
+    work: &EqualityBudget,
+    key: &NodeKey,
+) -> Result<(), AdmittedEqualityReadError> {
+    let mut pending = LeasedVec::with_capacity(work.storage(), 0)
+        .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+    pending
+        .push(key.view())
+        .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+    while let Some(view) = pending.pop() {
+        check_text(work, view.package())?;
+        for segment in view.path() {
+            work.bounds()
+                .poll()
+                .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
+            match segment {
+                PathSegmentView::Text(text) => check_text(work, text)?,
+                PathSegmentView::Node(child) => pending
+                    .push(child)
+                    .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?,
+            }
+        }
+    }
+    Ok(())
 }
 
 fn read_error(
@@ -2249,6 +2275,7 @@ impl CheckedPackageV2 {
             EqualityRows::All(application_rows),
             EqualityRows::All(fact_rows),
             EqualityRows::All(source_unit_rows),
+            false,
             &mut work,
         )
         .map_err(bounded_equality_error)
@@ -2274,6 +2301,33 @@ impl CheckedPackageV2 {
             EqualityRows::Selected(application_rows),
             EqualityRows::Selected(fact_rows),
             EqualityRows::Selected(source_unit_rows),
+            false,
+            &mut work,
+        )
+        .map_err(bounded_equality_error)
+    }
+
+    /// Read from a selected application row and the borrowed complete fact
+    /// and source-unit channels. Those channels are filtered by application
+    /// and occurrence during the join, without copying their payloads.
+    pub(super) fn admitted_equality_selected_with_whole_facts_bounded(
+        &self,
+        application: &CheckedNodeId,
+        occurrence: &CheckedOccurrence,
+        application_rows: &[SelectedEqualityApplicationRow],
+        fact_rows: &[SelectedEqualityFactRow],
+        source_unit_rows: &[SelectedSourceUnitRow],
+        bounds: &Bounds,
+        storage: &StorageBudget,
+    ) -> Result<LeasedEqualityDecision, AdmittedEqualityBoundedReadError> {
+        let mut work = EqualityBudget::bounded(bounds, storage);
+        self.admitted_equality_in(
+            application,
+            occurrence,
+            EqualityRows::All(application_rows),
+            EqualityRows::All(fact_rows),
+            EqualityRows::All(source_unit_rows),
+            true,
             &mut work,
         )
         .map_err(bounded_equality_error)
@@ -2287,6 +2341,7 @@ impl CheckedPackageV2 {
         application_rows: EqualityRows<'_, SelectedEqualityApplicationRow>,
         fact_rows: EqualityRows<'_, SelectedEqualityFactRow>,
         source_unit_rows: EqualityRows<'_, SelectedSourceUnitRow>,
+        filter_application_rows: bool,
         work: &mut EqualityBudget,
     ) -> Result<LeasedEqualityDecision, AdmittedEqualityReadError> {
         charge_work(work, application, application)?;
@@ -2426,6 +2481,12 @@ impl CheckedPackageV2 {
             .map_err(|stop| AdmittedEqualityReadError::stopped(work, stop))?;
         for candidate in application_rows {
             charge_work(work, application, &candidate.application)?;
+            if filter_application_rows
+                && (&candidate.application != application || &candidate.occurrence != occurrence)
+            {
+                continue;
+            }
+            check_node_key_text(work, &candidate.node_key)?;
             if candidate.application.package.as_ref() != self.wire.name.as_ref() {
                 return Err(read_error(
                     work,

@@ -9,20 +9,19 @@ use super::authority::{
 use super::layout_context::SelectedMonitorLayoutContext;
 use super::reached_model_read::{exact_bounded_error, ReachedProducerRows};
 use super::{CheckedMonitorClockRead, CheckedMonitorClockReadErrorCode, CheckedMonitorPlanRef};
-use crate::checked_package::v2::equality_projection::{equality_operator, EqualityRows};
+use crate::checked_package::v2::equality_projection::equality_operator;
 use crate::checked_package::v2::native_join_storage as storage;
 use crate::checked_package::v2::{
-    AdmittedEqualityReadError, AdmittedEqualityReadErrorCode, ApplicationOperator,
-    BoundedDomainForm, CheckedNodeId, CheckedNodeKind, CheckedOccurrence, CheckedOccurrenceRole,
-    CheckedTerm, ExactTypeProjection, ExactTypeProjectionErrorCode, ScalarTypeForm,
-    SelectedEqualityApplicationRow, SelectedEqualityFactRow, SelectedExactDeclarationRow,
-    SelectedExactFieldRow, SelectedExactIdentities, SelectedFactEquality, SelectedFactEqualityId,
+    AdmittedEqualityReadErrorCode, ApplicationOperator, BoundedDomainForm, CheckedNodeId,
+    CheckedNodeKind, CheckedOccurrence, CheckedOccurrenceRole, CheckedTerm, ExactTypeProjection,
+    ExactTypeProjectionErrorCode, ScalarTypeForm, SelectedEqualityApplicationRow,
+    SelectedEqualityFactRow, SelectedExactDeclarationRow, SelectedExactFieldRow,
+    SelectedExactIdentities, SelectedFactEquality, SelectedFactEqualityId,
     SelectedModelEnumDeclarationRow, SelectedModelEnumErrorCode, SelectedModelEnumMemberRow,
     SelectedModelEnumShapeRow, SelectedSourceCollectionRow, SelectedSourceEnumRow,
     SelectedSourceRecordRow, SelectedSourceTupleRow, SelectedSourceUnionRow, SelectedSourceUnitRow,
     SelectedTupleDeclarationRow, SelectedTypeDeclarations,
 };
-use filament_exact::{NodeKey, PathSegmentView};
 
 /// Producer rows from one final emission, split by their native selected channels.
 #[derive(Clone, Copy)]
@@ -247,7 +246,7 @@ impl<'a> CheckedMonitorPlanRef<'a> {
         bounds: &filament_exact::Bounds,
         storage: &filament_exact::StorageBudget,
     ) -> Result<SelectedMonitorTypeClosure<'a>, SelectedMonitorTypeClosureBoundedError> {
-        let reached = self.read_reached_model_facts_bounded(
+        let reached = match self.read_reached_model_facts_bounded(
             ReachedProducerRows {
                 declarations: rows.declarations,
                 fields: rows.fields,
@@ -260,7 +259,10 @@ impl<'a> CheckedMonitorPlanRef<'a> {
             },
             bounds,
             storage,
-        )?;
+        ) {
+            Ok(reached) => reached,
+            Err(error) => return Err(error),
+        };
         let clause = self.package.node(self.clause()).expect("admitted clause");
         let mut clocks = storage::LeasedVec::with_capacity(storage, 0)
             .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;
@@ -377,7 +379,7 @@ impl<'a> CheckedMonitorPlanRef<'a> {
         for &(id, occurrence) in &equality_occurrences {
             let decision = self
                 .package
-                .admitted_equality_bounded(
+                .admitted_equality_selected_with_whole_facts_bounded(
                     id,
                     occurrence,
                     rows.equality_applications,
@@ -478,13 +480,26 @@ impl<'a> CheckedMonitorPlanRef<'a> {
                 storage,
             )
             .map_err(exact_bounded_error)?
-            .with_indexed_source_collection_rows_ref_bounded(
+            .with_monitor_source_collection_rows_ref_bounded(
                 self.package,
                 source_collections.iter().copied(),
                 bounds,
                 storage,
             )
-            .map_err(exact_bounded_error)?;
+            .map_err(|(error, collection_key_mismatch)| {
+                match (exact_bounded_error(error), collection_key_mismatch) {
+                    (SelectedMonitorTypeClosureBoundedError::Refused(error), true) => {
+                        SelectedMonitorTypeClosureBoundedError::Refused(
+                            SelectedMonitorTypeClosureError {
+                                code: SelectedMonitorTypeClosureErrorCode::CollectionKey,
+                                at: error.at,
+                                occurrence: error.occurrence,
+                            },
+                        )
+                    }
+                    (other, _) => other,
+                }
+            })?;
 
         let mut required_types = storage::LeasedVec::<&CheckedNodeId>::with_capacity(storage, 0)
             .map_err(SelectedMonitorTypeClosureBoundedError::Stopped)?;

@@ -1105,6 +1105,8 @@ mod lossless_budget_tests {
         assert!(matches!(exact, Err(ValidationFailure::Refused(_))));
         let storage = exact_budget.storage().clone();
         drop(exact_budget);
+        assert!(storage.live() > 0, "the refusal owns its diagnostic lease");
+        drop(exact);
         assert_eq!(storage.live(), 0);
         for limit in [0, needed - 1] {
             let (short, _, short_budget) = run(&wire, limit);
@@ -1175,14 +1177,23 @@ mod schema_policy_tests {
         };
         assert_eq!(refusal.code, expected_code);
         assert_eq!(refusal.primary_path().unwrap().as_str(), expected_path);
+        let storage = budget.storage().clone();
+        drop(budget);
         assert!(
-            budget.read_allocation_mark() > 0,
+            storage.live() > 0,
             "the classified diagnostic holds live storage"
         );
         let needed = smallest_allowance(|limit| run(limit).0 == failure);
         assert!(needed > 0);
-        let (exact, _) = run(needed);
+        let (exact, exact_budget) = run(needed);
         assert!(matches!(exact, ValidationFailure::Refused(_)));
+        let exact_storage = exact_budget.storage().clone();
+        drop(exact_budget);
+        assert!(exact_storage.live() > 0);
+        drop(exact);
+        assert_eq!(exact_storage.live(), 0);
+        drop(failure);
+        assert_eq!(storage.live(), 0);
         for limit in [0, needed - 1] {
             let (short, short_budget) = run(limit);
             assert!(workspace_limited(&short), "limit {limit}: {short:?}");
@@ -1385,6 +1396,8 @@ mod schema_policy_tests {
         assert!(budget.read_allocation_mark() > 0);
         let storage = budget.storage().clone();
         drop(budget);
+        assert!(storage.live() > 0, "the refusal retains its diagnostic");
+        drop(refusal);
         assert_eq!(storage.live(), 0);
     }
 

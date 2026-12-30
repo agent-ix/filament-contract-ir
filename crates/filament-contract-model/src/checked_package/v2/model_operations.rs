@@ -186,13 +186,11 @@ impl CheckedPackageV2 {
                         .map_err(|_| failure(Code::WrongContextKind))?;
                     selected_package |= model.identity.as_ref() == context.package.as_ref();
                 }
-                return Err(failure(
-                    if selected_package {
-                        Code::UnknownNode
-                    } else {
-                        Code::ForeignContext
-                    },
-                ));
+                return Err(failure(if selected_package {
+                    Code::UnknownNode
+                } else {
+                    Code::ForeignContext
+                }));
             }
         };
         let owner = self

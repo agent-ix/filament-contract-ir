@@ -584,10 +584,7 @@ fn decode_admitted_body(
 }
 
 impl<'a> ContractPackageTraversalIndex<'a> {
-    pub(super) fn build(
-        package: &'a ContractPackageV1,
-    ) -> Self {
-
+    pub(super) fn build(package: &'a ContractPackageV1) -> Self {
         let sources = package
             .wire
             .source_map

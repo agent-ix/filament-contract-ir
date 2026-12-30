@@ -25,10 +25,8 @@ fn selected(document: Value) -> Result<DomainModel, SelectionFailure> {
         .insert_domain_package_document("acme/orders", bytes)
         .expect("first domain evidence insertion succeeds");
     let bounds = crate::checked_package::v2::test_unbounded_bounds();
-    let storage = filament_exact::StorageBudget::new(
-        filament_exact::StorageClass::Workspace,
-        u64::MAX,
-    );
+    let storage =
+        filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let mut cx = ReadContext::bounded(&bounds, &storage);
     let result = admit_selection(
         "acme/orders",
@@ -120,8 +118,7 @@ fn selected_artifact_ids_admit_hyphens_and_reject_other_punctuation() {
         "kind": {"module": "acme/orders", "name": "population"},
         "members": [OBJECT], "extent": "closed"
     }]);
-    let model = selected(input.clone())
-        .expect("hyphenated artifact ids admit");
+    let model = selected(input.clone()).expect("hyphenated artifact ids admit");
     assert!(model.object_types.get(OBJECT).is_some());
     assert!(model.populations.contains(POPULATION));
     assert!(model
@@ -170,15 +167,13 @@ fn selected_member_names_refuse_hyphens_and_other_non_member_names() {
         Segment::Name("name"),
     ];
 
-    let model = selected(
-        with(
-            vec![field(OWNER, "field_name", INTEGER)],
-            vec![operation(
-                "reset_all",
-                param(&format!("{OWNER}/reset_all/created_at")),
-            )],
-        ),
-    )
+    let model = selected(with(
+        vec![field(OWNER, "field_name", INTEGER)],
+        vec![operation(
+            "reset_all",
+            param(&format!("{OWNER}/reset_all/created_at")),
+        )],
+    ))
     .expect("member names admit");
     assert!(model.object_types.get(OWNER).is_some());
 
@@ -301,15 +296,13 @@ fn selected_repeated_field_and_operation_identities_refuse_at_later_member() {
     let operations_1 = [Segment::Name("operations"), Segment::Index(1)];
     let operations_0 = [Segment::Name("operations"), Segment::Index(0)];
 
-    let distinct = selected(
-        document(vec![
-            with(
-                vec![field(OWNER, "a", INTEGER), field(OWNER, "b", INTEGER)],
-                vec![operation(&format!("{OWNER}/c"), "c")],
-            ),
-            object_type(OTHER, &[], vec![field(OTHER, "a", INTEGER)]),
-        ]),
-    )
+    let distinct = selected(document(vec![
+        with(
+            vec![field(OWNER, "a", INTEGER), field(OWNER, "b", INTEGER)],
+            vec![operation(&format!("{OWNER}/c"), "c")],
+        ),
+        object_type(OTHER, &[], vec![field(OTHER, "a", INTEGER)]),
+    ]))
     .expect("distinct member identities admit");
     assert!(distinct.object_types.get(OWNER).is_some());
     assert!(distinct.object_types.get(OTHER).is_some());
@@ -440,13 +433,11 @@ fn selected_clause_state_transition_or_step_reusing_a_field_or_operation_name_re
     let other = object_type(OTHER, &[], vec![field(OTHER, "closed", INTEGER)]);
     let at = |list: &'static str, index: usize| [Segment::Name(list), Segment::Index(index)];
 
-    let admitted = selected(
-        specializing_document(vec![
-            machine("closed", "close", "Consistent"),
-            process("advance"),
-            other.clone(),
-        ]),
-    )
+    let admitted = selected(specializing_document(vec![
+        machine("closed", "close", "Consistent"),
+        process("advance"),
+        other.clone(),
+    ]))
     .expect("distinct member names admit, and a name reused in another owner admits");
     assert!(admitted.object_types.get(MACHINE).is_some());
     assert!(admitted.object_types.get(PROCESS).is_some());

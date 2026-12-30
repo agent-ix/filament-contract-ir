@@ -203,19 +203,31 @@ impl CheckedPackageV2 {
                 Ok(CheckedPackageV2BudgetedReadResult::Admitted(package))
             }
             CheckedPackageV2BudgetedReadResult::Refused(mut refusal) => {
-                let data = refusal.building_mut();
-                data.loci
-                    .iter_mut()
-                    .filter_map(|location| location.path.as_mut())
-                    .chain(data.document_pointer.as_mut())
-                    .try_for_each(|pointer| Self::retain_pointer(pointer, budget))
-                    .and_then(|()| {
-                        let shared = refusal.shared_bytes(budget.bounds(), budget.storage())?;
-                        let bytes = refusal.owned_bytes().saturating_add(shared);
-                        let lease = Self::retain_diagnostic_bytes(bytes, budget)?;
-                        refusal.retain_storage(lease, budget.bounds(), budget.storage())
-                    })
-                    .map(CheckedPackageV2BudgetedReadResult::Refused)
+                let credited_payload = refusal.credited_payload_bytes();
+                let pending = refusal.pending_storage_bytes();
+                if pending == 0 {
+                    let data = refusal.building_mut();
+                    data.loci
+                        .iter_mut()
+                        .filter_map(|location| location.path.as_mut())
+                        .chain(data.document_pointer.as_mut())
+                        .try_for_each(|pointer| Self::retain_pointer(pointer, budget))
+                } else {
+                    refusal.retain_building_pointer_storage(budget.bounds(), budget.storage())
+                }
+                .and_then(|()| {
+                    let shared = refusal.shared_bytes(budget.bounds(), budget.storage())?;
+                    let bytes = refusal.owned_bytes().saturating_add(shared);
+                    // Only the payload portion of the building reservation
+                    // overlaps this estimate. The reservation also owns Arc
+                    // counters and construction bookkeeping, so subtracting
+                    // its full size can silently erase newly retained shared
+                    // diagnostic data from the final lease.
+                    let additional = bytes.saturating_sub(credited_payload);
+                    let lease = Self::retain_diagnostic_bytes(additional, budget)?;
+                    refusal.retain_storage(lease, budget.bounds(), budget.storage())
+                })
+                .map(CheckedPackageV2BudgetedReadResult::Refused)
             }
             CheckedPackageV2BudgetedReadResult::Incomplete(mut incomplete) => incomplete
                 .path
@@ -845,7 +857,11 @@ mod canonical_verdict_tests {
     #[test]
     fn encoder_resource_failures_are_typed_stops_never_noncanonical_wire() {
         for matched in [true, false] {
-            for found in [None, Some(NoncanonicalValue::WholeNumberPastMaximum)] {
+            for found in [
+                None,
+                Some(NoncanonicalValue::WholeNumberPastMaximum),
+                Some(NoncanonicalValue::SerdeJsonNumberToken),
+            ] {
                 assert_eq!(
                     canonical_verdict(
                         Err(Error::ReservationDenied { requested: 64 }),
@@ -885,10 +901,7 @@ mod canonical_verdict_tests {
                 CanonicalVerdict::Noncanonical
             );
         }
-        for found in [
-            NoncanonicalValue::WholeNumberPastMaximum,
-            NoncanonicalValue::SerdeJsonNumberToken,
-        ] {
+        for found in [NoncanonicalValue::WholeNumberPastMaximum] {
             assert_eq!(
                 canonical_verdict(
                     Err(Error::Internal { invariant: "value" }),
@@ -1206,5 +1219,83 @@ mod bounded_budgeted_entry_tests {
             ),
             CheckedPackageV2BudgetedReadResult::Stopped(filament_exact::Stop::Cancelled { .. })
         ));
+    }
+}
+
+#[cfg(test)]
+mod edge_ceiling_entry_tests {
+    use super::*;
+
+    #[trace("FR-038-AC-495", "FR-038-AC-496")]
+    #[test]
+    fn strict_reader_routes_agree_at_edge_ceiling_and_report_first_omitted_edge() {
+        let package = super::super::composite_operands::tests::package();
+        let document = serde_json::to_value(package.wire.as_ref()).expect("fixture document");
+        let nodes = document["semantic_graph"]["nodes"]
+            .as_array()
+            .expect("semantic graph nodes");
+        let mut edge_count = 0_u64;
+        let mut last_edge = None;
+        for (node_index, node) in nodes.iter().enumerate() {
+            let dependencies = node["dependencies"].as_array().expect("node dependencies");
+            for dependency_index in 0..dependencies.len() {
+                edge_count += 1;
+                last_edge = Some((node_index, dependency_index));
+            }
+        }
+        assert!(edge_count > 0, "fixture exercises graph edge limits");
+        let bytes = super::super::test_support::canonical(&document);
+        let evidence = CheckedPackageEvidence::new();
+        let bounds = crate::exact_fixture::bounds();
+        let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
+        let mut exact_limits = CheckedPackageReadLimits::bounded();
+        exact_limits.edges = edge_count;
+        assert!(matches!(
+            CheckedPackageV2::read(&bytes, exact_limits, &evidence),
+            CheckedPackageV2ReadResult::Admitted(_)
+        ));
+        assert!(matches!(
+            CheckedPackageV2::read_with_budget_bounded(
+                &bytes,
+                exact_limits,
+                &evidence,
+                &bounds,
+                &storage,
+            ),
+            CheckedPackageV2BudgetedReadResult::Admitted(_)
+        ));
+
+        let (node_index, dependency_index) = last_edge.expect("the fixture has an edge");
+        let expected_path =
+            format!("/semantic_graph/nodes/{node_index}/dependencies/{dependency_index}");
+        let mut short_limits = exact_limits;
+        short_limits.edges = edge_count - 1;
+        let CheckedPackageV2ReadResult::Incomplete(plain) =
+            CheckedPackageV2::read(&bytes, short_limits, &evidence)
+        else {
+            panic!("plain read stops at the first omitted edge");
+        };
+        assert_eq!(plain.limit_kind, super::super::CheckedPackageLimit::Edges);
+        assert_eq!(plain.limit, edge_count - 1);
+        assert_eq!(plain.consumed, edge_count);
+        assert_eq!(
+            plain.path.as_ref().map(JsonPointer::as_str),
+            Some(expected_path.as_str())
+        );
+
+        let CheckedPackageV2BudgetedReadResult::Incomplete(bounded) =
+            CheckedPackageV2::read_with_budget_bounded(
+                &bytes,
+                short_limits,
+                &evidence,
+                &bounds,
+                &storage,
+            )
+        else {
+            panic!("bounded read stops at the first omitted edge");
+        };
+        assert_eq!(bounded, plain);
+        drop(bounded);
+        assert_eq!(storage.live(), 0);
     }
 }

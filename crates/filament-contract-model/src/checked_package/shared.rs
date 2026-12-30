@@ -18,6 +18,34 @@ pub(crate) const fn arc_str_bytes(len: usize) -> usize {
     header.saturating_add(len).saturating_add(align - 1) / align * align
 }
 
+fn triomphe_arc_allocation_bytes<T>() -> Result<u64, filament_exact::Stop> {
+    let header = std::alloc::Layout::new::<std::sync::atomic::AtomicUsize>()
+        .extend(std::alloc::Layout::new::<T>())
+        .map(|(layout, _)| layout)
+        .map_err(|_| {
+            filament_exact::Stop::Physical(filament_exact::PhysicalStop::Capacity {
+                requested: filament_exact::Needed::Unrepresentable,
+            })
+        })?;
+    u64::try_from(header.pad_to_align().size()).map_err(|_| {
+        filament_exact::Stop::Physical(filament_exact::PhysicalStop::Capacity {
+            requested: filament_exact::Needed::Unrepresentable,
+        })
+    })
+}
+
+fn try_refusal_arc_with<T, E>(
+    value: T,
+    requested_bytes: u64,
+    allocate: impl FnOnce(T) -> Result<triomphe::Arc<T>, E>,
+) -> Result<triomphe::Arc<T>, filament_exact::Stop> {
+    allocate(value).map_err(|_| {
+        filament_exact::Stop::Physical(filament_exact::PhysicalStop::Allocation {
+            requested_bytes: usize::try_from(requested_bytes).unwrap_or(usize::MAX),
+        })
+    })
+}
+
 /// [`deserialize_arc_str`] for a map value read by hand.
 struct SharedText;
 
@@ -29,6 +57,173 @@ impl<'de> serde::de::DeserializeSeed<'de> for SharedText {
         deserializer: D,
     ) -> Result<Self::Value, D::Error> {
         deserialize_arc_str(deserializer)
+    }
+}
+
+#[cfg(test)]
+mod refusal_backing_allocation_tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    fn refusal() -> CheckedPackageRefusal {
+        CheckedPackageRefusal::new(RefusalFields {
+            code: CheckedPackageRefusalCode::MalformedWire,
+            path: None,
+            cause: None,
+            locus: None,
+            contract_version: None,
+            document_pointer: None,
+        })
+    }
+
+    fn refusal_with_pointers() -> CheckedPackageRefusal {
+        CheckedPackageRefusal::new(RefusalFields {
+            code: CheckedPackageRefusalCode::MalformedWire,
+            path: Some(JsonPointer::parse("/path").unwrap()),
+            cause: None,
+            locus: None,
+            contract_version: None,
+            document_pointer: Some(JsonPointer::parse("/document").unwrap()),
+        })
+    }
+
+    fn admitted_refusal_with_pointers(
+        owner: &filament_exact::StorageBudget,
+    ) -> CheckedPackageRefusal {
+        let bounds = crate::exact_fixture::bounds();
+        let mut value = refusal_with_pointers();
+        let payload = value.owned_bytes();
+        value
+            .with_building_storage(owner.reserve(payload).unwrap())
+            .unwrap();
+        value
+            .retain_building_pointer_storage(&bounds, owner)
+            .unwrap();
+        value
+            .retain_storage(owner.reserve(0).unwrap(), &bounds, owner)
+            .unwrap()
+    }
+
+    fn pointer_backing_bytes(text: &str) -> u64 {
+        let owner =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
+        let bounds = crate::exact_fixture::bounds();
+        let pointer = JsonPointer::from_admitted_escaped(
+            text.to_owned(),
+            owner.reserve(text.len() as u64).unwrap(),
+            &bounds,
+            &owner,
+        )
+        .unwrap();
+        let held = owner.live();
+        drop(pointer);
+        assert_eq!(owner.live(), 0);
+        held
+    }
+
+    #[trace("TC-472", "FR-038-AC-511")]
+    #[test]
+    fn retained_refusal_clone_keeps_its_reservation_until_the_last_clone() {
+        let owner =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
+        let value = admitted_refusal_with_pointers(&owner);
+        let held = owner.live();
+        assert!(held > 0);
+        let clone = value.clone();
+        drop(value);
+        assert_eq!(owner.live(), held);
+        assert_eq!(clone.primary_path().unwrap().as_str(), "/path");
+        drop(clone);
+        assert_eq!(owner.live(), 0);
+    }
+
+    #[trace("TC-472", "FR-038-AC-511")]
+    #[test]
+    fn extracted_refusal_pointers_keep_only_their_shared_backing_alive() {
+        let owner =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
+        let value = admitted_refusal_with_pointers(&owner);
+        let held = owner.live();
+        let path_address = value.primary_path().unwrap().as_str().as_ptr();
+        let document_address = value.document_pointer().unwrap().as_str().as_ptr();
+        let path = value.primary_path().unwrap().clone();
+        let document = value.document_pointer().unwrap().clone();
+        assert_eq!(path.as_str().as_ptr(), path_address);
+        assert_eq!(document.as_str().as_ptr(), document_address);
+        assert_eq!(owner.live(), held);
+
+        drop(value);
+        let pointers_held = owner.live();
+        let expected_path = pointer_backing_bytes("/path");
+        let expected_document = pointer_backing_bytes("/document");
+        assert_eq!(pointers_held, expected_path + expected_document);
+        assert!(pointers_held < held);
+        assert_eq!(path.as_str(), "/path");
+        assert_eq!(document.as_str(), "/document");
+        let path_clone = path.clone();
+        drop(path);
+        assert_eq!(owner.live(), pointers_held);
+        drop(path_clone);
+        assert_eq!(owner.live(), expected_document);
+        drop(document);
+        assert_eq!(owner.live(), 0);
+    }
+
+    #[trace("TC-472", "FR-038-AC-511")]
+    #[test]
+    fn both_building_allocations_fail_typed_and_release_the_lease() {
+        for fail_data in [false, true] {
+            let owner =
+                filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
+            let lease = owner.reserve(filament_exact::length_amount(16)).unwrap();
+            let mut value = refusal();
+            let stop = if fail_data {
+                value.with_building_storage_with(lease, triomphe::Arc::try_new, |_| Err(()))
+            } else {
+                value.with_building_storage_with(lease, |_| Err(()), triomphe::Arc::try_new)
+            }
+            .expect_err("injected allocation fails in the real construction path");
+            let requested = if fail_data {
+                triomphe_arc_allocation_bytes::<CheckedPackageRefusalData>().unwrap()
+            } else {
+                triomphe_arc_allocation_bytes::<filament_exact::StorageLease>().unwrap()
+            };
+            assert!(matches!(
+                stop,
+                filament_exact::Stop::Physical(filament_exact::PhysicalStop::Allocation {
+                    requested_bytes
+                }) if requested_bytes as u64 == requested
+            ));
+            assert_eq!(
+                owner.live(),
+                0,
+                "failed backing allocation releases its lease"
+            );
+        }
+    }
+
+    #[trace("TC-472", "FR-038-AC-511")]
+    #[test]
+    fn retained_refusal_allocation_failure_is_typed_and_releases_the_lease() {
+        let owner =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
+        let lease = owner.reserve(filament_exact::length_amount(16)).unwrap();
+        let bounds = crate::exact_fixture::bounds();
+        let stop = refusal()
+            .retain_storage_with(lease, &bounds, &owner, |_| Err(()))
+            .expect_err("injected allocation fails in retained refusal construction");
+        let requested = triomphe_arc_allocation_bytes::<CheckedPackageRefusalData>().unwrap();
+        assert!(matches!(
+            stop,
+            filament_exact::Stop::Physical(filament_exact::PhysicalStop::Allocation {
+                requested_bytes
+            }) if requested_bytes as u64 == requested
+        ));
+        assert_eq!(
+            owner.live(),
+            0,
+            "failed retained backing releases its lease"
+        );
     }
 }
 
@@ -482,6 +677,38 @@ impl JsonPointer {
         Ok(())
     }
 
+    /// Move this plain pointer's already-reserved text bytes into a shared
+    /// allocation. The shared wrapper reserves its own header on admission.
+    fn retain_building_storage(
+        &mut self,
+        building: &mut filament_exact::StorageLease,
+        bounds: &filament_exact::Bounds,
+        owner: &filament_exact::StorageBudget,
+    ) -> Result<u64, filament_exact::Stop> {
+        match std::mem::take(self).0 {
+            PointerText::Plain(text) => {
+                let text_bytes = text.len() as u64;
+                let text_storage = building.split(text_bytes).ok_or_else(|| {
+                    filament_exact::Stop::Physical(filament_exact::PhysicalStop::Capacity {
+                        requested: filament_exact::Needed::Unrepresentable,
+                    })
+                })?;
+                let value = PointerAllocation {
+                    text,
+                    _storage: text_storage,
+                };
+                self.0 = PointerText::Admitted(filament_exact::StorageBox::admitted(
+                    value, bounds, owner,
+                )?);
+                Ok(text_bytes)
+            }
+            PointerText::Admitted(value) => {
+                self.0 = PointerText::Admitted(value);
+                Ok(0)
+            }
+        }
+    }
+
     pub(super) fn unowned_bytes(&self) -> u64 {
         match &self.0 {
             PointerText::Plain(text) => text.len() as u64,
@@ -750,13 +977,19 @@ pub struct CheckedPackageRefusalData {
 pub struct CheckedPackageRefusal(RefusalBacking);
 
 enum RefusalBacking {
-    Building(CheckedPackageRefusalData),
+    Building(Option<CheckedPackageRefusalData>),
+    BuildingLeased {
+        data: triomphe::Arc<CheckedPackageRefusalData>,
+        reservation: triomphe::Arc<filament_exact::StorageLease>,
+        credited_payload_bytes: u64,
+    },
     Admitted(filament_exact::StorageBox<RefusalAllocation>),
 }
 
 struct RefusalAllocation {
-    data: CheckedPackageRefusalData,
+    data: triomphe::Arc<CheckedPackageRefusalData>,
     _storage: filament_exact::StorageLease,
+    _building_reservation: Option<triomphe::Arc<filament_exact::StorageLease>>,
 }
 
 impl std::ops::Deref for CheckedPackageRefusal {
@@ -764,7 +997,10 @@ impl std::ops::Deref for CheckedPackageRefusal {
 
     fn deref(&self) -> &Self::Target {
         match &self.0 {
-            RefusalBacking::Building(data) => data,
+            RefusalBacking::Building(data) => {
+                data.as_ref().expect("building refusal data is present")
+            }
+            RefusalBacking::BuildingLeased { data, .. } => data,
             RefusalBacking::Admitted(value) => &value.data,
         }
     }
@@ -774,9 +1010,20 @@ impl Clone for CheckedPackageRefusal {
     fn clone(&self) -> Self {
         match &self.0 {
             RefusalBacking::Admitted(value) => Self(RefusalBacking::Admitted(value.clone())),
-            RefusalBacking::Building(data) => Self(RefusalBacking::Building(
-                data.cloned_with_loci(data.loci.clone()),
-            )),
+            RefusalBacking::Building(data) => Self(RefusalBacking::Building(Some(
+                data.as_ref()
+                    .expect("building refusal data is present")
+                    .cloned_with_loci(data.as_ref().expect("building data").loci.clone()),
+            ))),
+            RefusalBacking::BuildingLeased {
+                data,
+                reservation,
+                credited_payload_bytes,
+            } => Self(RefusalBacking::BuildingLeased {
+                data: triomphe::Arc::clone(data),
+                reservation: reservation.clone(),
+                credited_payload_bytes: *credited_payload_bytes,
+            }),
         }
     }
 }
@@ -857,7 +1104,7 @@ impl CheckedPackageRefusal {
             path: fields.path,
             source_region: None,
         });
-        Self(RefusalBacking::Building(CheckedPackageRefusalData {
+        Self(RefusalBacking::Building(Some(CheckedPackageRefusalData {
             code: fields.code,
             loci: std::mem::take(loci),
             cause: fields.cause,
@@ -869,7 +1116,7 @@ impl CheckedPackageRefusal {
             type_argument_detail: None,
             selected_function_name: None,
             clause_occurrence: None,
-        }))
+        })))
     }
 
     /// Admit caller-built refusal data under the caller's bounds and storage
@@ -888,7 +1135,7 @@ impl CheckedPackageRefusal {
         storage: &filament_exact::StorageBudget,
     ) -> Result<Self, filament_exact::Stop> {
         bounds.poll()?;
-        let building = Self(RefusalBacking::Building(data));
+        let building = Self(RefusalBacking::Building(Some(data)));
         let shared = building.shared_bytes(bounds, storage)?;
         let lease = storage.reserve(building.owned_bytes().saturating_add(shared))?;
         building.retain_storage(lease, bounds, storage)
@@ -916,12 +1163,11 @@ impl CheckedPackageRefusal {
     ) -> Result<Self, filament_exact::Stop> {
         bounds.poll()?;
         let shared = self.shared_bytes(bounds, storage)?;
-        let bytes = self
-            .owned_bytes_without_loci()
+        let bytes = Self::owned_bytes_without_loci(&*self)
             .saturating_add(Self::loci_bytes(&loci))
             .saturating_add(shared);
         let lease = storage.reserve(bytes)?;
-        Self(RefusalBacking::Building(self.cloned_with_loci(loci)))
+        Self(RefusalBacking::Building(Some(self.cloned_with_loci(loci))))
             .retain_storage(lease, bounds, storage)
     }
 
@@ -982,7 +1228,11 @@ impl CheckedPackageRefusal {
 
     pub(crate) fn building_mut(&mut self) -> &mut CheckedPackageRefusalData {
         match &mut self.0 {
-            RefusalBacking::Building(data) => data,
+            RefusalBacking::Building(data) => {
+                data.as_mut().expect("building refusal data is present")
+            }
+            RefusalBacking::BuildingLeased { data, .. } => triomphe::Arc::get_mut(data)
+                .expect("leased refusal data is immutable after it is shared"),
             RefusalBacking::Admitted(_) => unreachable!("a completed refusal is immutable"),
         }
     }
@@ -990,8 +1240,125 @@ impl CheckedPackageRefusal {
     /// The backing buffers that move into the completed refusal. Pointers
     /// with their own live owners are excluded from this group.
     pub(crate) fn owned_bytes(&self) -> u64 {
-        self.owned_bytes_without_loci()
-            .saturating_add(Self::loci_bytes(&self.loci))
+        Self::owned_bytes_without_loci(&**self).saturating_add(Self::loci_bytes(&self.loci))
+    }
+
+    pub(crate) fn pending_storage_bytes(&self) -> u64 {
+        match &self.0 {
+            RefusalBacking::BuildingLeased { reservation, .. } => reservation.bytes(),
+            RefusalBacking::Building(_) | RefusalBacking::Admitted(_) => 0,
+        }
+    }
+
+    /// Move each plain pointer's text bytes out of an already-leased refusal
+    /// into independently cloneable backing. A pointer can outlive the refusal
+    /// that exposed it, so leaving it as `Plain` would let a cloned pointer
+    /// outlive the lease for its text. Splitting the existing reservation
+    /// avoids charging the text bytes twice.
+    pub(crate) fn retain_building_pointer_storage(
+        &mut self,
+        bounds: &filament_exact::Bounds,
+        owner: &filament_exact::StorageBudget,
+    ) -> Result<(), filament_exact::Stop> {
+        let RefusalBacking::BuildingLeased {
+            data,
+            reservation,
+            credited_payload_bytes,
+        } = &mut self.0
+        else {
+            return Ok(());
+        };
+        let data =
+            triomphe::Arc::get_mut(data).expect("leased refusal data is unique while building");
+        let reservation = triomphe::Arc::get_mut(reservation)
+            .expect("building refusal reservation is unique before publication");
+        let mut transferred = 0_u64;
+        data.loci
+            .iter_mut()
+            .filter_map(|location| location.path.as_mut())
+            .chain(data.document_pointer.as_mut())
+            .try_for_each(|pointer| {
+                transferred = transferred.saturating_add(pointer.retain_building_storage(
+                    reservation,
+                    bounds,
+                    owner,
+                )?);
+                Ok::<(), filament_exact::Stop>(())
+            })?;
+        *credited_payload_bytes = credited_payload_bytes.saturating_sub(transferred);
+        Ok(())
+    }
+
+    /// Payload bytes already covered by the read allocation transferred into
+    /// the building reservation. The reservation also owns Arc bookkeeping,
+    /// which is not part of the refusal payload and must not be subtracted
+    /// from a later payload-plus-shared estimate.
+    pub(crate) fn credited_payload_bytes(&self) -> u64 {
+        match &self.0 {
+            RefusalBacking::BuildingLeased {
+                credited_payload_bytes,
+                ..
+            } => *credited_payload_bytes,
+            RefusalBacking::Building(_) | RefusalBacking::Admitted(_) => 0,
+        }
+    }
+
+    pub(crate) fn building_storage_bytes() -> Result<u64, filament_exact::Stop> {
+        triomphe_arc_allocation_bytes::<filament_exact::StorageLease>()
+    }
+
+    pub(crate) fn with_building_storage(
+        &mut self,
+        storage: filament_exact::StorageLease,
+    ) -> Result<(), filament_exact::Stop> {
+        self.with_building_storage_with(storage, triomphe::Arc::try_new, triomphe::Arc::try_new)
+    }
+
+    fn with_building_storage_with<LeaseError, DataError>(
+        &mut self,
+        storage: filament_exact::StorageLease,
+        allocate_reservation: impl FnOnce(
+            filament_exact::StorageLease,
+        ) -> Result<
+            triomphe::Arc<filament_exact::StorageLease>,
+            LeaseError,
+        >,
+        allocate_data: impl FnOnce(
+            CheckedPackageRefusalData,
+        )
+            -> Result<triomphe::Arc<CheckedPackageRefusalData>, DataError>,
+    ) -> Result<(), filament_exact::Stop> {
+        let RefusalBacking::Building(data) = &mut self.0 else {
+            if matches!(self.0, RefusalBacking::BuildingLeased { .. }) {
+                return Err(filament_exact::Stop::Physical(
+                    filament_exact::PhysicalStop::Allocation {
+                        requested_bytes: std::mem::size_of::<filament_exact::StorageLease>(),
+                    },
+                ));
+            }
+            return Ok(());
+        };
+        let building_data = data.as_ref().expect("building refusal data is present");
+        let credited_payload_bytes = Self::owned_bytes_without_loci(building_data)
+            .saturating_add(Self::loci_bytes(&building_data.loci));
+        let extra = triomphe_arc_allocation_bytes::<CheckedPackageRefusalData>()?;
+        let mut storage = storage;
+        let requested = storage.bytes().checked_add(extra).ok_or_else(|| {
+            filament_exact::Stop::Physical(filament_exact::PhysicalStop::Capacity {
+                requested: filament_exact::Needed::Unrepresentable,
+            })
+        })?;
+        storage.resize(requested)?;
+        let reservation_bytes = Self::building_storage_bytes()?;
+        let reservation = try_refusal_arc_with(storage, reservation_bytes, allocate_reservation)?;
+        let data = data.take().expect("building refusal data is present");
+        let data = try_refusal_arc_with(data, extra, allocate_data)?;
+        self.0 = RefusalBacking::BuildingLeased {
+            data,
+            reservation,
+            credited_payload_bytes,
+        };
+        Ok(())
     }
 
     /// The backing buffers of the locations, the vector and what each holds.
@@ -1010,7 +1377,7 @@ impl CheckedPackageRefusal {
         )
     }
 
-    fn owned_bytes_without_loci(&self) -> u64 {
+    fn owned_bytes_without_loci(data: &CheckedPackageRefusalData) -> u64 {
         fn text(value: Option<&str>) -> u64 {
             value.map_or(0, |value| value.len() as u64)
         }
@@ -1026,7 +1393,7 @@ impl CheckedPackageRefusal {
         fn sum(parts: &[u64]) -> u64 {
             parts.iter().copied().fold(0, u64::saturating_add)
         }
-        let extension = self.extension_detail.as_ref().map_or(0, |detail| {
+        let extension = data.extension_detail.as_ref().map_or(0, |detail| {
             sum(&[
                 std::mem::size_of::<CheckedExtensionRefusalDetail>() as u64,
                 text(Some(&detail.member)),
@@ -1035,14 +1402,14 @@ impl CheckedPackageRefusal {
                 node(detail.actual_semantic_type.as_ref()),
             ])
         });
-        let type_argument = self.type_argument_detail.as_ref().map_or(0, |detail| {
+        let type_argument = data.type_argument_detail.as_ref().map_or(0, |detail| {
             sum(&[
                 std::mem::size_of::<CheckedTypeArgumentRefusalDetail>() as u64,
                 node(detail.expected.as_ref()),
                 node(detail.actual.as_ref()),
             ])
         });
-        let protocol = self.protocol_detail.as_ref().map_or(0, |detail| {
+        let protocol = data.protocol_detail.as_ref().map_or(0, |detail| {
             use CheckedProtocolRefusalDetail::*;
             let payload = match detail.as_ref() {
                 ModelMember {
@@ -1131,15 +1498,15 @@ impl CheckedPackageRefusal {
             payload.saturating_add(std::mem::size_of::<CheckedProtocolRefusalDetail>() as u64)
         });
         sum(&[
-            node(self.locus.as_ref()),
-            text(self.contract_version.as_deref()),
-            self.document_pointer
+            node(data.locus.as_ref()),
+            text(data.contract_version.as_deref()),
+            data.document_pointer
                 .as_ref()
                 .map_or(0, JsonPointer::unowned_bytes),
             extension,
             type_argument,
             protocol,
-            text(self.selected_function_name.as_deref()),
+            text(data.selected_function_name.as_deref()),
         ])
     }
 
@@ -1298,11 +1665,48 @@ impl CheckedPackageRefusal {
         bounds: &filament_exact::Bounds,
         owner: &filament_exact::StorageBudget,
     ) -> Result<Self, filament_exact::Stop> {
+        self.retain_storage_with(storage, bounds, owner, triomphe::Arc::try_new)
+    }
+
+    fn retain_storage_with<E>(
+        self,
+        storage: filament_exact::StorageLease,
+        bounds: &filament_exact::Bounds,
+        owner: &filament_exact::StorageBudget,
+        allocate_data: impl FnOnce(
+            CheckedPackageRefusalData,
+        ) -> Result<triomphe::Arc<CheckedPackageRefusalData>, E>,
+    ) -> Result<Self, filament_exact::Stop> {
         match self.0 {
-            RefusalBacking::Building(data) => {
+            RefusalBacking::Building(Some(data)) => {
+                let arc_bytes = triomphe_arc_allocation_bytes::<CheckedPackageRefusalData>()?;
+                let mut storage = storage;
+                let requested = storage.bytes().checked_add(arc_bytes).ok_or_else(|| {
+                    filament_exact::Stop::Physical(filament_exact::PhysicalStop::Capacity {
+                        requested: filament_exact::Needed::Unrepresentable,
+                    })
+                })?;
+                storage.resize(requested)?;
+                let value = RefusalAllocation {
+                    data: try_refusal_arc_with(data, arc_bytes, allocate_data)?,
+                    _storage: storage,
+                    _building_reservation: None,
+                };
+                filament_exact::StorageBox::admitted(value, bounds, owner)
+                    .map(|value| Self(RefusalBacking::Admitted(value)))
+            }
+            RefusalBacking::Building(None) => Err(filament_exact::Stop::Physical(
+                filament_exact::PhysicalStop::Capacity {
+                    requested: filament_exact::Needed::Unrepresentable,
+                },
+            )),
+            RefusalBacking::BuildingLeased {
+                data, reservation, ..
+            } => {
                 let value = RefusalAllocation {
                     data,
                     _storage: storage,
+                    _building_reservation: Some(reservation),
                 };
                 filament_exact::StorageBox::admitted(value, bounds, owner)
                     .map(|value| Self(RefusalBacking::Admitted(value)))

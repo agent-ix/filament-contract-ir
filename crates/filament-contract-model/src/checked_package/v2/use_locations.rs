@@ -1115,11 +1115,11 @@ mod count_tests {
                 let bounds = crate::exact_fixture::bounds();
                 let owner = StorageBudget::new(StorageClass::Workspace, 71 - u64::from(short));
                 let prefix = owner.reserve(7).unwrap();
-                let result = {
-                    let mut admission = Admission::new(&bounds, &owner).unwrap();
-                    admission.storage(at, 64)
-                };
                 if short {
+                    let result = {
+                        let mut admission = Admission::new(&bounds, &owner).unwrap();
+                        admission.storage(at, 64)
+                    };
                     let Err(ValidationFailure::Stopped(Stop::Physical(
                         PhysicalStop::WorkspaceLimit { bound, .. },
                     ))) = result
@@ -1129,8 +1129,12 @@ mod count_tests {
                     assert_eq!(bound, 70);
                     assert_eq!(owner.live(), 7, "the denied reservation adds nothing");
                 } else {
+                    let mut admission = Admission::new(&bounds, &owner).unwrap();
+                    let result = admission.storage(at, 64);
                     result.unwrap();
-                    assert_eq!(owner.live(), 71);
+                    assert_eq!(owner.live(), 71, "the admitted scratch stays charged");
+                    drop(admission);
+                    assert_eq!(owner.live(), 7, "dropping admission releases its scratch");
                 }
                 drop(prefix);
                 assert_eq!(owner.live(), 0, "dropping the owner releases all storage");

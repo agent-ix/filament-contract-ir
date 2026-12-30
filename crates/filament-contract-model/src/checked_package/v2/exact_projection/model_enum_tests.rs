@@ -444,7 +444,10 @@ fn model_enum_runtime_full_view_matches_direct_field_and_literal_types_under_bou
             assert_eq!(field.value_type(), literal.value_type());
         }
     }
-    assert!(ample_storage.live() > 0, "live projections retain their storage");
+    assert!(
+        ample_storage.live() > 0,
+        "live projections retain their storage"
+    );
     let repeated_storage =
         filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
     let repeated = read(&package, &repeated_storage);

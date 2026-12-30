@@ -16,6 +16,7 @@ use filament_canonical::{
     ReadError, Reservation, Sink, Writer,
 };
 use ix_trace_rs::implements;
+use serde::de::{DeserializeSeed, Visitor};
 use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 #[cfg(test)]
@@ -244,13 +245,14 @@ impl CheckedJson {
     ) -> Result<Self, CheckedJsonError> {
         let document =
             filament_canonical::read(bytes, max_input_bytes).map_err(CheckedJsonError::Read)?;
-        let canonical = filament_canonical::to_vec(&document, Limits::new(u64::MAX))
+        let node = document.root().id();
+        let value = Self::new(Arc::new(document), node);
+        let canonical = filament_canonical::to_vec(&value, Limits::new(u64::MAX))
             .map_err(CheckedJsonError::Encode)?;
         if canonical != bytes {
             return Err(CheckedJsonError::NotCanonical);
         }
-        let node = document.root().id();
-        Ok(Self::new(Arc::new(document), node))
+        Ok(value)
     }
 
     /// Encodes `value` canonically and reads it back.
@@ -379,8 +381,6 @@ impl Encode for CheckedJson {
     }
 }
 
-const SERDE_JSON_NUMBER_TOKEN: &str = "$serde_json::private::Number";
-
 /// A document value with no canonical spelling, recorded by
 /// [`encode_node_noting`] before it refuses the encoding with
 /// [`CanonicalError::Internal`], so the strict read tells this refusal of the
@@ -392,6 +392,8 @@ pub(super) enum NoncanonicalValue {
     /// An object whose first member is serde_json's private number token.
     SerdeJsonNumberToken,
 }
+
+const SERDE_JSON_NUMBER_TOKEN: &str = "$serde_json::private::Number";
 
 /// Writes one document value from an explicit heap stack, kept on the
 /// writer's reservation. An integer past 2^53 is the encoder's refusal, as it
@@ -454,9 +456,9 @@ pub(super) fn encode_node_noting<S: Sink + ?Sized>(
                     tasks.push(Task::Array(items));
                 }
                 Node::Object(members) => {
-                    // serde_json reads an object whose first member is this
-                    // private name as a number, so two byte strings would
-                    // decode to one package: the spelling is not canonical.
+                    // serde_json treats this exact object shape as the private
+                    // transport for an arbitrary-precision number. It cannot
+                    // round-trip as ordinary object bytes through that reader.
                     if members
                         .clone()
                         .next()
@@ -587,6 +589,10 @@ impl<'de> Deserialize<'de> for CheckedJson {
                 inner: D2,
             ) -> Result<CheckedJson, D2::Error> {
                 let value = OwnedJson::deserialize(inner)?;
+                // Keep public serde decoding on the same canonical validation
+                // path as every other serializable value. The custom map-key
+                // seed above only distinguishes serde_json number transport
+                // from an authored object with the same private key spelling.
                 CheckedJson::from_serializable(&value).map_err(serde::de::Error::custom)
             }
         }
@@ -603,6 +609,74 @@ enum OwnedJson {
     String(String),
     Array(Vec<OwnedJson>),
     Object(Vec<(String, OwnedJson)>),
+}
+
+enum OwnedJsonMapKey {
+    Object(String),
+    NumberToken,
+}
+
+struct OwnedJsonMapKeySeed;
+
+impl<'de> DeserializeSeed<'de> for OwnedJsonMapKeySeed {
+    type Value = OwnedJsonMapKey;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer
+            .deserialize_newtype_struct("$filament::CheckedJsonMapKey", OwnedJsonMapKeyVisitor)
+    }
+}
+
+struct OwnedJsonMapKeyVisitor;
+
+impl<'de> Visitor<'de> for OwnedJsonMapKeyVisitor {
+    type Value = OwnedJsonMapKey;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JSON object key or serde_json number token")
+    }
+
+    fn visit_newtype_struct<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        struct NestedMapKeyVisitor;
+        impl<'de> Visitor<'de> for NestedMapKeyVisitor {
+            type Value = OwnedJsonMapKey;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a JSON object key or serde_json number token")
+            }
+
+            fn visit_newtype_struct<D2: Deserializer<'de>>(
+                self,
+                deserializer: D2,
+            ) -> Result<Self::Value, D2::Error> {
+                String::deserialize(deserializer).map(OwnedJsonMapKey::Object)
+            }
+
+            fn visit_borrowed_str<E: serde::de::Error>(
+                self,
+                value: &'de str,
+            ) -> Result<Self::Value, E> {
+                if value == SERDE_JSON_NUMBER_TOKEN {
+                    Ok(OwnedJsonMapKey::NumberToken)
+                } else {
+                    Err(E::custom("unexpected serde_json number key"))
+                }
+            }
+        }
+        deserializer
+            .deserialize_newtype_struct("$filament::CheckedJsonMapKeyInner", NestedMapKeyVisitor)
+    }
+
+    fn visit_borrowed_str<E: serde::de::Error>(self, value: &'de str) -> Result<Self::Value, E> {
+        if value == SERDE_JSON_NUMBER_TOKEN {
+            Ok(OwnedJsonMapKey::NumberToken)
+        } else {
+            Err(E::custom("unexpected serde_json number key"))
+        }
+    }
 }
 
 impl Serialize for OwnedJson {
@@ -678,9 +752,41 @@ impl<'de> Deserialize<'de> for OwnedJson {
                 self,
                 mut map: A,
             ) -> Result<Self::Value, A::Error> {
+                let Some(first) = map.next_key_seed(OwnedJsonMapKeySeed)? else {
+                    return Ok(OwnedJson::Object(Vec::new()));
+                };
+                if matches!(first, OwnedJsonMapKey::NumberToken) {
+                    let token = map.next_value::<String>()?;
+                    if map.next_key::<serde::de::IgnoredAny>()?.is_some() {
+                        return Err(serde::de::Error::custom(
+                            "serde_json number transport has extra fields",
+                        ));
+                    }
+                    if let Ok(integer) = token.parse::<i64>() {
+                        return Ok(OwnedJson::Integer(integer));
+                    }
+                    if let Ok(integer) = token.parse::<u64>() {
+                        return Ok(OwnedJson::Unsigned(integer));
+                    }
+                    return token
+                        .parse::<f64>()
+                        .ok()
+                        .filter(|number| number.is_finite())
+                        .map(OwnedJson::Float)
+                        .ok_or_else(|| serde::de::Error::custom("non-finite JSON number token"));
+                }
+                let OwnedJsonMapKey::Object(first) = first else {
+                    unreachable!("number tokens return above")
+                };
                 let mut values = Vec::new();
-                while let Some(value) = map.next_entry()? {
-                    values.push(value);
+                values.push((first, map.next_value::<OwnedJson>()?));
+                while let Some(key) = map.next_key_seed(OwnedJsonMapKeySeed)? {
+                    let OwnedJsonMapKey::Object(key) = key else {
+                        return Err(serde::de::Error::custom(
+                            "serde_json number token cannot occur in an object",
+                        ));
+                    };
+                    values.push((key, map.next_value::<OwnedJson>()?));
                 }
                 Ok(OwnedJson::Object(values))
             }
@@ -978,6 +1084,35 @@ mod tests {
         let back: CheckedJson = serde_json::from_str(&text).expect("deserializes");
         assert_eq!(back, left);
         assert!(matches!(left.node().node(), Node::Object(_)));
+    }
+
+    #[trace("TC-472", "FR-038-AC-514")]
+    #[test]
+    fn authored_private_number_named_object_is_refused() {
+        let text = r#"{"$serde_json::private::Number":"1"}"#;
+        assert!(serde_json::from_str::<CheckedJson>(text).is_err());
+        let number = CheckedJson::from_canonical_bytes(b"1", u64::MAX)
+            .expect("the strict byte route retains a numeric node");
+        assert_eq!(number.to_value(), json!(1));
+        assert!(matches!(number.node().node(), Node::Number(_)));
+        assert!(CheckedJson::from_canonical_bytes(text.as_bytes(), u64::MAX).is_err());
+    }
+
+    #[trace("TC-472", "FR-038-AC-514")]
+    #[test]
+    fn serde_number_tokens_follow_canonical_numeric_bounds() {
+        for text in ["1.5", "0.125", "9007199254740991"] {
+            let direct: CheckedJson = serde_json::from_str(text).expect("number token decodes");
+            let expected: Value = serde_json::from_str(text).expect("serde_json parses number");
+            assert_eq!(direct.to_value(), expected, "{text}");
+            assert!(matches!(direct.node().node(), Node::Number(_)), "{text}");
+        }
+        for text in ["9007199254740993", "18446744073709551615", "1e16"] {
+            assert!(
+                serde_json::from_str::<CheckedJson>(text).is_err(),
+                "noncanonical numeric token was admitted: {text}"
+            );
+        }
     }
 
     #[trace("TC-472", "FR-038-AC-514")]
