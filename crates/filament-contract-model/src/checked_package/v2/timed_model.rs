@@ -2489,15 +2489,10 @@ fn compare_keys(
 fn quantity_key<'g>(
     term: Option<&CheckedTerm>,
     cx: &mut ReadContext,
-    at: WorkAt<'_>,
 ) -> Result<Option<OrderPart<'g>>, ValidationFailure> {
     let Some(value) = term.and_then(spelling) else {
         return Ok(None);
     };
-    // Cross multiplication compares two values of this size. Charge its
-    // quadratic upper bound before either decimal parse or multiplication.
-    let digits = u64::try_from(value.len()).unwrap_or(u64::MAX);
-    work(cx, at, digits.saturating_mul(digits))?;
     let Some(exact) = ExactMagnitude::from_wire(value) else {
         return Ok(None);
     };
@@ -2729,7 +2724,7 @@ impl<'g> KeyWork<'_, 'g, '_> {
     ) -> Result<Option<ScratchVec<OrderPart<'g>>>, ValidationFailure> {
         match shape {
             Shape::Term => term_key(self.graph, term, self.active, self.cx, self.at),
-            Shape::Quantity => match quantity_key(term, self.cx, self.at)? {
+            Shape::Quantity => match quantity_key(term, self.cx)? {
                 Some(part) => {
                     let mut one = self.cx.vec(1)?;
                     one.push(part);

@@ -404,8 +404,8 @@ pub(super) fn timed_null_upper_is_closed_node(operation: TermNode<'_>) -> bool {
 /// FR-038 "The timed interval form" stage 2, a graph check: a bound of a
 /// timed-form interval that matches the rational pattern and is not in lowest
 /// terms refuses `invalid_semantic_graph` at that bound, the first in ascending
-/// structural `node_id` order and then member order. The GCD work is charged to the
-/// work limit at the node's body.
+/// structural `node_id` order and then member order. Semantic refusals retain
+/// the node's body locus.
 pub(super) fn validate_timed_bounds_reduced(
     nodes: &[CheckedSemanticNodeV2],
     index: &GraphIndex<'_>,
@@ -1132,7 +1132,7 @@ fn interval_of(
 /// `invalid_package`/`invalid-value` at the application when a closed integer
 /// interval has `lower > upper`, or a timed one has `lower > upper` or an open
 /// end with `lower = upper` (merged FSpec FR-370). The timed bounds compare
-/// exactly by cross-multiplication, charged to the work limit at the body.
+/// exactly by cross-multiplication, with semantic refusals reported at the body.
 fn check_bounds(
     position: usize,
     interval: &Interval,

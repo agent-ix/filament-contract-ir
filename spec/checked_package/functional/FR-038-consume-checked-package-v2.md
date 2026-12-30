@@ -6125,12 +6125,13 @@ original error and expose only the callback prefix it completed before a stop.
 
 The literal read SHALL preserve `CheckedLiteralRead` and native owned integers,
 rational parts and decimal coefficient/scale. It SHALL use the Exact owner's
-bounded parsing under the caller's `Bounds` and `StorageBudget`, with
-cancellation polled in the size-dependent parse; it SHALL NOT decode numbers
-again in a consumer or format native numbers for reparsing. Decimal text
-buffers and copied bytes SHALL be leased before creation. Text remains
-borrowed. A value-limit or storage stop is distinct from a physical allocation
-failure, and malformed directly decoded literals retain their existing result.
+bounded parsing under the caller's `Bounds`, with cancellation polled in the
+size-dependent parse; it SHALL NOT decode numbers again in a consumer or
+format native numbers for reparsing. Reader-owned decimal text buffers and
+copied bytes SHALL be leased before creation. Text remains borrowed. A
+value-limit or reader-buffer storage stop is distinct from a physical
+allocation failure, and malformed directly decoded literals retain their
+existing result.
 
 Borrowed and owned model-field projection SHALL retain the actual admitted
 DECLARING node evidence, effective field order, member types and hierarchy

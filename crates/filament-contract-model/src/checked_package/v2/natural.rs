@@ -49,7 +49,7 @@ fn parse(digits: &str, cx: &mut ReadContext, at: Site<'_>) -> Result<Integer, Va
 }
 
 /// Decide reduction from validated canonical decimal magnitudes. Zero and the
-/// both-even shortcut do not run a GCD and therefore charge no GCD bound.
+/// both-even shortcut do not run a GCD.
 pub(super) fn coprime(
     numerator: &str,
     denominator: &str,

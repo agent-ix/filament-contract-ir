@@ -2213,8 +2213,8 @@ fn validate_dimension_equivalence(
     Ok(())
 }
 
-/// An exact ratio. Arithmetic borrows the reader's value bounds and storage
-/// instead of pricing limb work.
+/// An exact ratio. Arithmetic uses the reader's value bounds without charging
+/// scalar operation cost to the caller.
 #[derive(Debug, Eq, PartialEq)]
 struct ExactRatio {
     numerator: Integer,
@@ -3250,7 +3250,7 @@ fn positive_integer(value: &str) -> bool {
 }
 
 /// Validates the rational at `at`: a canonical numerator, a positive
-/// denominator, and the pair reduced (its GCD work charged at `at`).
+/// denominator, and the pair reduced.
 fn validate_rational(
     rational: &CheckedRational,
     cx: &mut ReadContext,
@@ -3259,7 +3259,7 @@ fn validate_rational(
     validate_rational_parts(&rational.numerator, &rational.denominator, cx, at)
 }
 
-/// Shared signed exact-rational syntax and reserved reduction check.
+/// Shared signed exact-rational syntax and reduction check.
 pub(super) fn validate_rational_parts(
     numerator: &str,
     denominator: &str,
