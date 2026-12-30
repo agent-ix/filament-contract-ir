@@ -860,7 +860,7 @@ mod bounded_read_tests {
         ));
     }
 
-    #[trace("TC-473", "FR-352-AC-47")]
+    #[trace("TC-470", "FR-352-AC-30")]
     #[test]
     fn reached_shape_refusal_precedes_later_unreached_required_id_text() {
         let package = package();

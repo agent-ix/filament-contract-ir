@@ -2815,7 +2815,15 @@ pub(super) fn validate_hyperproperties(
                     node_pointer(position).key("body"),
                 )
             })?;
-            check_hyper_shape(position, &graph, &decoded, terms, body_table, &mut stamps, cx)?;
+            check_hyper_shape(
+                position,
+                &graph,
+                &decoded,
+                terms,
+                body_table,
+                &mut stamps,
+                cx,
+            )?;
             check_hyper_fairness(position, &graph, &decoded, terms, cx)?;
         }
     }

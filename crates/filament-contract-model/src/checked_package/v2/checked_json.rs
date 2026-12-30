@@ -8,8 +8,8 @@
 //! into one document holding only their subtrees, so the package document is
 //! dropped. Implements: FR-038 "The `CheckedJson` payload type".
 
-use super::ReadContext;
 use super::read_charge;
+use super::ReadContext;
 use crate::checked_package::common::ValidationFailure;
 use filament_canonical::{
     Document, Encode, Error as CanonicalError, Items, Limits, Members, Node, NodeId, NodeRef,
@@ -622,7 +622,8 @@ impl<'de> DeserializeSeed<'de> for OwnedJsonMapKeySeed {
     type Value = OwnedJsonMapKey;
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        deserializer.deserialize_newtype_struct("$filament::CheckedJsonMapKey", OwnedJsonMapKeyVisitor)
+        deserializer
+            .deserialize_newtype_struct("$filament::CheckedJsonMapKey", OwnedJsonMapKeyVisitor)
     }
 }
 
@@ -665,16 +666,11 @@ impl<'de> Visitor<'de> for OwnedJsonMapKeyVisitor {
                 }
             }
         }
-        deserializer.deserialize_newtype_struct(
-            "$filament::CheckedJsonMapKeyInner",
-            NestedMapKeyVisitor,
-        )
+        deserializer
+            .deserialize_newtype_struct("$filament::CheckedJsonMapKeyInner", NestedMapKeyVisitor)
     }
 
-    fn visit_borrowed_str<E: serde::de::Error>(
-        self,
-        value: &'de str,
-    ) -> Result<Self::Value, E> {
+    fn visit_borrowed_str<E: serde::de::Error>(self, value: &'de str) -> Result<Self::Value, E> {
         if value == SERDE_JSON_NUMBER_TOKEN {
             Ok(OwnedJsonMapKey::NumberToken)
         } else {
@@ -777,9 +773,7 @@ impl<'de> Deserialize<'de> for OwnedJson {
                         .ok()
                         .filter(|number| number.is_finite())
                         .map(OwnedJson::Float)
-                        .ok_or_else(|| {
-                            serde::de::Error::custom("non-finite JSON number token")
-                        });
+                        .ok_or_else(|| serde::de::Error::custom("non-finite JSON number token"));
                 }
                 let OwnedJsonMapKey::Object(first) = first else {
                     unreachable!("number tokens return above")

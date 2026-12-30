@@ -2320,8 +2320,11 @@ pub(super) fn typed_union_type_body<'a>(
         });
     }
     let output = cx.retained(output);
-    let storage = cx.take_read_allocation(cx.read_allocation_mark().saturating_sub(allocation_mark));
-    Ok(Some(super::native_join_storage::Leased::new((output, storage))))
+    let storage =
+        cx.take_read_allocation(cx.read_allocation_mark().saturating_sub(allocation_mark));
+    Ok(Some(super::native_join_storage::Leased::new((
+        output, storage,
+    ))))
 }
 
 /// The active member and payload terms a `value`/`union_value` body holds, or
@@ -2793,8 +2796,10 @@ mod tests {
         let storage = StorageBudget::new(StorageClass::Workspace, u64::MAX);
         let mut cx = ReadContext::bounded(&bounds, &storage);
         cx.at_node(2, "value");
-        assert!(map_value_path_matches(2, &[&map_type], &index, &keys, &mut cx)
-            .expect("bounded typed key path"));
+        assert!(
+            map_value_path_matches(2, &[&map_type], &index, &keys, &mut cx)
+                .expect("bounded typed key path")
+        );
     }
 
     #[trace("TC-2091", "FR-322-AC-659")]
@@ -3275,9 +3280,17 @@ mod tests {
             assert_eq!(exact, ample);
             assert_eq!(exact_storage.live(), exact_held, "{expected}");
             drop(exact);
-            assert_eq!(exact_storage.live(), 0, "the exact refusal releases its diagnostic");
+            assert_eq!(
+                exact_storage.live(),
+                0,
+                "the exact refusal releases its diagnostic"
+            );
             drop(ample);
-            assert_eq!(ample_storage.live(), 0, "the refusal releases its diagnostic");
+            assert_eq!(
+                ample_storage.live(),
+                0,
+                "the refusal releases its diagnostic"
+            );
             for limit in [needed - 1, 0] {
                 let (short, short_storage, _) = observe(limit);
                 let (repeat, _repeat_storage, _) = observe(limit);

@@ -1132,8 +1132,14 @@ mod tests {
             measured.reserved() > 0,
             "a nested comparison reserves its stack"
         );
-        assert!(measured.events.iter().any(|(_, event)| matches!(event, ComparisonEvent::Visit(_))));
-        assert!(measured.events.iter().any(|(_, event)| matches!(event, ComparisonEvent::Reserve(_))));
+        assert!(measured
+            .events
+            .iter()
+            .any(|(_, event)| matches!(event, ComparisonEvent::Visit(_))));
+        assert!(measured
+            .events
+            .iter()
+            .any(|(_, event)| matches!(event, ComparisonEvent::Reserve(_))));
 
         // An event refused at any position returns the caller's own error
         // after exactly the events that preceded it.
@@ -1151,9 +1157,7 @@ mod tests {
         assert_eq!(cmp_ids(&left, &right, at, &mut beyond), Ok(Ordering::Equal));
         assert_eq!(beyond.events, measured.events);
 
-        use filament_exact::{
-            CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass,
-        };
+        use filament_exact::{CancelCause, PhysicalStop, Stop, StorageBudget, StorageClass};
         let needed = measured.reserved() as u64;
         let bounds = crate::exact_fixture::bounds();
         let exact_storage = StorageBudget::new(StorageClass::Workspace, needed);

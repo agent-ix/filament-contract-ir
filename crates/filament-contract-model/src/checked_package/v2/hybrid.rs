@@ -432,9 +432,7 @@ impl<'a> IdSort<'a> {
         if nested && self.order.is_none() {
             let bytes = CheckedNodeIdOrder::bytes(self.depth_bound);
             cx.reserve(bytes)?;
-            self._storage = Some(cx.take_read_allocation(
-                u64::try_from(bytes).unwrap_or(u64::MAX),
-            ));
+            self._storage = Some(cx.take_read_allocation(u64::try_from(bytes).unwrap_or(u64::MAX)));
             self.order = Some(CheckedNodeIdOrder::with_capacity(self.depth_bound));
         }
         Ok(self.order.as_mut())
@@ -2474,7 +2472,10 @@ mod budget_tests {
         assert_eq!(storage.live(), required, "sorting reserves nothing more");
         assert_eq!(rows, expected);
         let dropped = allocation_counter::measure(|| drop(sort));
-        assert_eq!(dropped.bytes_total, 0, "dropping reusable scratch allocates nothing");
+        assert_eq!(
+            dropped.bytes_total, 0,
+            "dropping reusable scratch allocates nothing"
+        );
         assert_eq!(storage.live(), 0, "dropping scratch releases its lease");
         for limit in [0, required - 1] {
             let mut rows: Vec<_> = keys.iter().rev().collect();

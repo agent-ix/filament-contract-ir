@@ -694,11 +694,9 @@ fn independently_lowered_records_do_not_inherit_a_union_package_byte_failure() {
         )
         .expect("unbounded test lowering");
     assert_eq!(actual, expected);
-    assert!(
-        actual
-            .iter()
-            .any(|record| matches!(record, CompleteLoweringRecordV2::Lowered { .. }))
-    );
+    assert!(actual
+        .iter()
+        .any(|record| matches!(record, CompleteLoweringRecordV2::Lowered { .. })));
 }
 
 /// Tracing: FR-038-AC-308

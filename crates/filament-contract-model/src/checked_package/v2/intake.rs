@@ -1179,7 +1179,10 @@ mod schema_policy_tests {
         assert_eq!(refusal.primary_path().unwrap().as_str(), expected_path);
         let storage = budget.storage().clone();
         drop(budget);
-        assert!(storage.live() > 0, "the classified diagnostic holds live storage");
+        assert!(
+            storage.live() > 0,
+            "the classified diagnostic holds live storage"
+        );
         let needed = smallest_allowance(|limit| run(limit).0 == failure);
         assert!(needed > 0);
         let (exact, exact_budget) = run(needed);

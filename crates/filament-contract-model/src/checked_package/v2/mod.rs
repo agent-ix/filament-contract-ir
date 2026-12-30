@@ -2052,12 +2052,14 @@ impl read_charge::ReadStorage for ReadContext<'_> {
     fn denial(&self) -> ValidationFailure {
         match &self.source {
             ContextSource::Bounded { stop, .. } => stop.clone().map_or_else(
-                || ValidationFailure::Stopped(
-                    self.execution
-                        .bounds
-                        .poll()
-                        .expect_err("bounded denial must retain its kernel stop"),
-                ),
+                || {
+                    ValidationFailure::Stopped(
+                        self.execution
+                            .bounds
+                            .poll()
+                            .expect_err("bounded denial must retain its kernel stop"),
+                    )
+                },
                 ValidationFailure::Stopped,
             ),
         }
@@ -5748,14 +5750,7 @@ fn validate_graph<'w>(
     )?;
     extension::validate(wire, &kinds, &terms, &index, evidence, &owners, cx)?;
     let declarations = owners.index_charged(&mut Budget::node(cx, 0))?;
-    frame::validate_frame_semantics(
-        &mut frames,
-        &graph.nodes,
-        &kinds,
-        &index,
-        &owners,
-        cx,
-    )?;
+    frame::validate_frame_semantics(&mut frames, &graph.nodes, &kinds, &index, &owners, cx)?;
     let imported_sources = state::validate_state(
         &graph.nodes,
         &kinds,
@@ -5871,7 +5866,15 @@ fn validate_graph<'w>(
         &owners,
         cx,
     )?;
-    validate_hyperproperties(&graph.nodes, &kinds, &index, &owners, &terms, &body_table, cx)?;
+    validate_hyperproperties(
+        &graph.nodes,
+        &kinds,
+        &index,
+        &owners,
+        &terms,
+        &body_table,
+        cx,
+    )?;
     refinement::validate_step_rows(
         &graph.nodes,
         &kinds,
@@ -8626,8 +8629,14 @@ mod namespace_fault_storage_tests {
         assert!(workspace_limited(&short));
         let (zero, zero_storage) = run(0);
         assert!(workspace_limited(&zero));
-        assert!(ample.live() > 0, "the expected refusal retains its diagnostic");
-        assert!(exact_storage.live() > 0, "the exact refusal retains its diagnostic");
+        assert!(
+            ample.live() > 0,
+            "the expected refusal retains its diagnostic"
+        );
+        assert!(
+            exact_storage.live() > 0,
+            "the exact refusal retains its diagnostic"
+        );
         drop(expected);
         drop(exact);
         for storage in [ample, exact_storage, short_storage, zero_storage] {
@@ -8691,9 +8700,16 @@ mod header_fault_storage_tests {
         assert!(needed > 0);
         let (exact, exact_storage) = run(needed);
         assert_eq!(exact, expected);
-        assert!(exact_storage.live() > 0, "the exact-bound refusal holds its diagnostic");
+        assert!(
+            exact_storage.live() > 0,
+            "the exact-bound refusal holds its diagnostic"
+        );
         drop(exact);
-        assert_eq!(exact_storage.live(), 0, "the exact-bound refusal releases its diagnostic");
+        assert_eq!(
+            exact_storage.live(),
+            0,
+            "the exact-bound refusal releases its diagnostic"
+        );
         for limit in [0, needed - 1] {
             let (short, storage) = run(limit);
             assert!(workspace_limited(&short.unwrap_err()));
