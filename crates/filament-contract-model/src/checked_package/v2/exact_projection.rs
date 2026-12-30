@@ -2097,8 +2097,7 @@ impl SelectedExactIdentities {
         let Some(first) = rows.peek().map(|row| &row.structural_node) else {
             return self.empty_source_join(package, budget);
         };
-        let mut selected = self
-            .begin_source_join(package, budget, first)?;
+        let mut selected = self.begin_source_join(package, budget, first)?;
         let first = storage::Leased::new(
             storage::copy_node(first, budget.storage())
                 .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?,
@@ -2298,8 +2297,7 @@ impl SelectedExactIdentities {
         let Some(first) = rows.peek().map(|row| &row.structural_node) else {
             return self.empty_source_join(package, budget);
         };
-        let mut selected = self
-            .begin_source_join(package, budget, first)?;
+        let mut selected = self.begin_source_join(package, budget, first)?;
         (|| {
             let mut edited = selected
                 .source_records
@@ -5315,7 +5313,7 @@ mod tests {
     use super::*;
     use crate::checked_package::v2::{CheckedPackageWireV2, RetainedModels};
     use ix_trace_rs::trace;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     #[test]
     fn bounded_map_rebuild_forwards_the_key_values_and_bound() {
@@ -5753,6 +5751,7 @@ mod tests {
         }
     }
 
+    #[trace("TC-473", "FR-352-AC-47")]
     #[test]
     fn missing_collection_element_precedes_an_extra_key_on_a_non_map_row() {
         let package = fixture();

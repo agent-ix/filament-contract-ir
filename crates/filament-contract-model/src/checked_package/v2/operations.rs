@@ -4696,8 +4696,11 @@ fn selected_union_members<'m>(
         };
         members.push(UnionMember { name, payload });
     }
-    let storage = cx.take_read_allocation(cx.read_allocation_mark().saturating_sub(allocation_mark));
-    Ok(Some(super::native_join_storage::Leased::new((members, storage))))
+    let storage =
+        cx.take_read_allocation(cx.read_allocation_mark().saturating_sub(allocation_mark));
+    Ok(Some(super::native_join_storage::Leased::new((
+        members, storage,
+    ))))
 }
 
 /// FSpec FR-440's `union_arms` constraint: the arguments past the scrutinee
@@ -9020,9 +9023,7 @@ mod tests {
         SuppliedDependencies, TemporalForm, ValidationFailure,
     };
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
-    use crate::checked_package::shared::{
-        CheckedArtifactRef, CheckedSelection, JsonPointer,
-    };
+    use crate::checked_package::shared::{CheckedArtifactRef, CheckedSelection, JsonPointer};
     use ix_trace_rs::trace;
     use serde_json::{json, Value};
 
@@ -11786,10 +11787,7 @@ mod tests {
         let locus = root.node_id.clone();
         let mut graph = vec![root];
         graph.append(&mut types);
-        (
-            defect_for_graph_mode(graph, lock, false),
-            locus,
-        )
+        (defect_for_graph_mode(graph, lock, false), locus)
     }
 
     fn leaves_missing(
@@ -13515,7 +13513,11 @@ mod tests {
         let (result, _) = chain(40, "integer");
         assert_eq!(result, Ok(None), "integer under 40 options");
         let (result, _) = chain(2000, "integer");
-        assert_eq!(result, Ok(None), "2000 nested options are walked iteratively");
+        assert_eq!(
+            result,
+            Ok(None),
+            "2000 nested options are walked iteratively"
+        );
     }
 
     /// The leaf count settles before any leaf's mode: with a leaf whose mode

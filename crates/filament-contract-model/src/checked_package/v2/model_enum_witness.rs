@@ -763,6 +763,7 @@ fn is_enum_runtime(
 #[cfg(test)]
 mod bounded_read_tests {
     use super::*;
+    use ix_trace_rs::trace;
 
     fn package() -> CheckedPackageV2 {
         crate::checked_package::v2::composite_operands::tests::package()
@@ -859,6 +860,7 @@ mod bounded_read_tests {
         ));
     }
 
+    #[trace("TC-473", "FR-352-AC-47")]
     #[test]
     fn reached_shape_refusal_precedes_later_unreached_required_id_text() {
         let package = package();

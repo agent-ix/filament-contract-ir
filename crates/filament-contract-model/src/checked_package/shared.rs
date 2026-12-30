@@ -92,16 +92,33 @@ mod refusal_backing_allocation_tests {
     ) -> CheckedPackageRefusal {
         let bounds = crate::exact_fixture::bounds();
         let mut value = refusal_with_pointers();
+        let payload = value.owned_bytes();
         value
-            .with_building_storage(owner.reserve(0).unwrap())
+            .with_building_storage(owner.reserve(payload).unwrap())
             .unwrap();
         value
             .retain_building_pointer_storage(&bounds, owner)
             .unwrap();
-        let wrapper = triomphe_arc_allocation_bytes::<RefusalAllocation>().unwrap();
         value
-            .retain_storage(owner.reserve(wrapper).unwrap(), &bounds, owner)
+            .retain_storage(owner.reserve(0).unwrap(), &bounds, owner)
             .unwrap()
+    }
+
+    fn pointer_backing_bytes(text: &str) -> u64 {
+        let owner =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
+        let bounds = crate::exact_fixture::bounds();
+        let pointer = JsonPointer::from_admitted_escaped(
+            text.to_owned(),
+            owner.reserve(text.len() as u64).unwrap(),
+            &bounds,
+            &owner,
+        )
+        .unwrap();
+        let held = owner.live();
+        drop(pointer);
+        assert_eq!(owner.live(), 0);
+        held
     }
 
     #[trace("TC-472", "FR-038-AC-511")]
@@ -137,14 +154,17 @@ mod refusal_backing_allocation_tests {
 
         drop(value);
         let pointers_held = owner.live();
-        assert!(pointers_held > 0 && pointers_held < held);
+        let expected_path = pointer_backing_bytes("/path");
+        let expected_document = pointer_backing_bytes("/document");
+        assert_eq!(pointers_held, expected_path + expected_document);
+        assert!(pointers_held < held);
         assert_eq!(path.as_str(), "/path");
         assert_eq!(document.as_str(), "/document");
         let path_clone = path.clone();
         drop(path);
         assert_eq!(owner.live(), pointers_held);
         drop(path_clone);
-        assert!(owner.live() > 0);
+        assert_eq!(owner.live(), expected_document);
         drop(document);
         assert_eq!(owner.live(), 0);
     }
@@ -658,7 +678,7 @@ impl JsonPointer {
     }
 
     /// Move this plain pointer's already-reserved text bytes into a shared
-    /// allocation, reserving only the allocation header from its owner.
+    /// allocation. The shared wrapper reserves its own header on admission.
     fn retain_building_storage(
         &mut self,
         building: &mut filament_exact::StorageLease,
@@ -668,19 +688,14 @@ impl JsonPointer {
         match std::mem::take(self).0 {
             PointerText::Plain(text) => {
                 let text_bytes = text.len() as u64;
-                let header_bytes = triomphe_arc_allocation_bytes::<PointerAllocation>()?;
-                let mut storage = owner.reserve(header_bytes)?;
                 let text_storage = building.split(text_bytes).ok_or_else(|| {
                     filament_exact::Stop::Physical(filament_exact::PhysicalStop::Capacity {
                         requested: filament_exact::Needed::Unrepresentable,
                     })
                 })?;
-                storage
-                    .merge(text_storage)
-                    .expect("pointer and refusal leases have the same owner");
                 let value = PointerAllocation {
                     text,
-                    _storage: storage,
+                    _storage: text_storage,
                 };
                 self.0 = PointerText::Admitted(filament_exact::StorageBox::admitted(
                     value, bounds, owner,
@@ -3844,12 +3859,10 @@ mod node_id_serde_token_tests {
             json!([{"node":1,"operand":0}]),
             json!([{"node":{"package":"example","path":["nested"],"ordinal":0}}]),
         ] {
-            assert!(
-                serde_json::from_value::<CheckedNodeId>(
-                    json!({"package":"example", "path":path, "ordinal":0})
-                )
-                .is_err()
-            );
+            assert!(serde_json::from_value::<CheckedNodeId>(
+                json!({"package":"example", "path":path, "ordinal":0})
+            )
+            .is_err());
         }
         let unchecked: CheckedNodeId =
             serde_json::from_value(json!({"package":"", "path":[], "ordinal":0}))
@@ -3975,8 +3988,8 @@ mod node_id_drop_storage_tests {
 
 #[cfg(test)]
 mod dependency_segment_tests {
-    use super::{CheckedNodeId, CheckedNodePathSegment as Segment, segment_order};
-    use serde_json::{Value, json};
+    use super::{segment_order, CheckedNodeId, CheckedNodePathSegment as Segment};
+    use serde_json::{json, Value};
     use std::cmp::Ordering;
 
     const BOUND: u64 = 9_007_199_254_740_991;
@@ -4165,7 +4178,7 @@ mod dependency_segment_tests {
 
 #[cfg(test)]
 mod structural_rank_order_tests {
-    use super::{CheckedNodeId, CheckedNodePathSegment, NodeKeyProbe, segment_order};
+    use super::{segment_order, CheckedNodeId, CheckedNodePathSegment, NodeKeyProbe};
     use filament_exact::NodeRankTable;
     use ix_trace_rs::trace;
     use std::cmp::Ordering;
