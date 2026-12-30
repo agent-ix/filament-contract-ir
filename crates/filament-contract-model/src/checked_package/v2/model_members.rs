@@ -686,7 +686,6 @@ impl DecimalBounds {
     pub(super) fn exact_type(
         &self,
         bounds: &filament_exact::Bounds,
-        storage: &filament_exact::StorageBudget,
     ) -> Result<Option<filament_exact::DecimalType>, filament_exact::Stop> {
         let (Ok(min_scale), Ok(max_scale)) =
             (u64::try_from(self.scale_min), u64::try_from(self.scale_max))
@@ -700,7 +699,6 @@ impl DecimalBounds {
             max_scale,
             filament_exact::RoundingMode::Exact,
             bounds,
-            storage,
         )?
         .ok())
     }

@@ -705,12 +705,12 @@ fn dependency_type_and_owner_joins_refuse_at_their_own_seam() {
     );
 }
 
-/// A root scale beyond 128 bits is parsed, inverted and multiplied by the
-/// exact-number library on the caller's budget, each limb block charged at
-/// the equivalence node before it is requested (FR-038-AC-504).
+/// A root scale beyond 128 bits is parsed, inverted and multiplied under the
+/// reader's value bounds, and the equivalence node remains admissible
+/// (FR-038-AC-504).
 #[trace("TC-472", "FR-038-AC-504")]
 #[test]
-fn wide_root_scale_arithmetic_is_charged_to_the_read_budget() {
+fn wide_root_scale_arithmetic_remains_admitted() {
     let mut wide = package();
     wide["semantic_graph"]["nodes"][3]["body"]["root_scale"] =
         json!({"numerator":"100000000000000000000000000000000000000000","denominator":"1"});

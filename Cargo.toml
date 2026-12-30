@@ -3,7 +3,7 @@ members = [".", "crates/filament-contract-model", "crates/process-runner"]
 resolver = "2"
 
 [workspace.dependencies]
-filament-exact = { version = "0.3", git = "https://github.com/agent-ix/filament-exact", rev = "080647cedd09446a49981c8d00c12142b4b59829" }
+filament-exact = { version = "0.3", git = "https://github.com/agent-ix/filament-exact", rev = "b839812e0e981f74fa45662da68298b9e4b830c6" }
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"

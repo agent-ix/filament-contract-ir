@@ -49,7 +49,7 @@ fn parse(digits: &str, cx: &mut ReadContext, at: Site<'_>) -> Result<Integer, Va
 }
 
 /// Decide reduction from validated canonical decimal magnitudes. Zero and the
-/// both-even shortcut do not run a GCD and therefore charge no GCD bound.
+/// both-even shortcut do not run a GCD.
 pub(super) fn coprime(
     numerator: &str,
     denominator: &str,
@@ -102,18 +102,16 @@ pub(super) fn compare_rationals(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use filament_exact::{
-        Bounds, CancelCause, LimitKind, PhysicalStop, Stop, StorageBudget, StorageClass,
-    };
+    use filament_exact::{Bounds, CancelCause, LimitKind, Stop, StorageBudget, StorageClass};
     use ix_trace_rs::trace;
 
     #[trace("TC-472", "FR-038-AC-516", "FR-038-AC-508")]
     #[test]
-    fn bounded_multilimb_reduction_releases_live_storage() {
+    fn bounded_multilimb_reduction_uses_value_limits_without_cost_charges() {
         let numerator = "340282366920938463463374607431768211457";
         let denominator = "340282366920938463463374607431768211459";
         let bounds = crate::exact_fixture::bounds();
-        let owner = StorageBudget::new(StorageClass::Workspace, 1 << 20);
+        let owner = StorageBudget::new(StorageClass::Workspace, 0);
         assert_eq!(
             coprime(
                 numerator,
@@ -124,19 +122,6 @@ mod tests {
             Ok(true)
         );
         assert_eq!(owner.live(), 0);
-        let denied = StorageBudget::new(StorageClass::Workspace, 0);
-        assert!(matches!(
-            coprime(
-                numerator,
-                denominator,
-                &mut ReadContext::bounded(&bounds, &denied),
-                at()
-            ),
-            Err(ValidationFailure::Stopped(Stop::Physical(
-                PhysicalStop::WorkspaceLimit { bound: 0, .. }
-            )))
-        ));
-        assert_eq!(denied.live(), 0);
     }
 
     #[trace("FR-038-AC-516", "FR-038-AC-668")]

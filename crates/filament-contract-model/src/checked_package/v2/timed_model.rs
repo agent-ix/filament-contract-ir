@@ -1689,8 +1689,8 @@ impl Graph<'_> {
         };
         let value = term.and_then(spelling).ok_or_else(|| invalid(cx))?;
         let exact = ExactMagnitude::from_wire(value).ok_or_else(|| invalid(cx))?;
-        // The strict shape has checked nonnegative decimal syntax. Shared
-        // reserved arithmetic charges a conservative reduction-work bound.
+        // The strict shape has checked nonnegative decimal syntax. Exact
+        // scalar reduction enforces value bounds without operation-cost charges.
         if positive && exact.zero
             || !super::natural::coprime(exact.numerator, exact.denominator, cx, at.site())?
         {
@@ -2453,8 +2453,7 @@ impl OrderPart<'_> {
         }
     }
 
-    /// The order of two parts. Two ratios compare by cross multiplication,
-    /// each product's limb blocks charged before they are requested.
+    /// The order of two parts. Two ratios compare by exact cross multiplication.
     fn compare(&self, other: &Self, cx: &mut ReadContext) -> Result<Ordering, ValidationFailure> {
         Ok(match (self, other) {
             (Self::End, Self::End) | (Self::Start, Self::Start) => Ordering::Equal,
@@ -2490,15 +2489,10 @@ fn compare_keys(
 fn quantity_key<'g>(
     term: Option<&CheckedTerm>,
     cx: &mut ReadContext,
-    at: WorkAt<'_>,
 ) -> Result<Option<OrderPart<'g>>, ValidationFailure> {
     let Some(value) = term.and_then(spelling) else {
         return Ok(None);
     };
-    // Cross multiplication compares two values of this size. Charge its
-    // quadratic upper bound before either decimal parse or multiplication.
-    let digits = u64::try_from(value.len()).unwrap_or(u64::MAX);
-    work(cx, at, digits.saturating_mul(digits))?;
     let Some(exact) = ExactMagnitude::from_wire(value) else {
         return Ok(None);
     };
@@ -2730,7 +2724,7 @@ impl<'g> KeyWork<'_, 'g, '_> {
     ) -> Result<Option<ScratchVec<OrderPart<'g>>>, ValidationFailure> {
         match shape {
             Shape::Term => term_key(self.graph, term, self.active, self.cx, self.at),
-            Shape::Quantity => match quantity_key(term, self.cx, self.at)? {
+            Shape::Quantity => match quantity_key(term, self.cx)? {
                 Some(part) => {
                     let mut one = self.cx.vec(1)?;
                     one.push(part);
@@ -5776,9 +5770,9 @@ mod tests {
         assert!(stopped, "the short run stopped at the storage bound");
     }
 
-    #[trace("TC-472", "FR-038-AC-516", "FR-038-AC-511")]
+    #[trace("TC-472", "FR-038-AC-508", "FR-038-AC-516", "FR-038-AC-511")]
     #[test]
-    fn timed_exact_magnitudes_use_reserved_reduction_and_keep_the_semantic_fault() {
+    fn timed_exact_magnitudes_keep_value_limits_and_semantic_faults() {
         if !crate::checked_package::v2::test_support::specification_dir_present() {
             return;
         }
@@ -5811,15 +5805,8 @@ mod tests {
         };
         let coprime =
             "340282366920938463463374607431768211457/340282366920938463463374607431768211459";
-        let (result, _) = run(coprime, u64::MAX);
+        let (result, _) = run(coprime, 0);
         assert_eq!(result, Ok(()));
-        let needed = smallest_allowance(|limit| run(coprime, limit).0 == Ok(()));
-        assert!(needed > 0);
-        assert_eq!(run(coprime, needed).0, Ok(()));
-        for limit in [0, needed / 2, needed - 1] {
-            let (result, _storage) = run(coprime, limit);
-            assert!(workspace_limited(&result.unwrap_err()));
-        }
         let noncoprime =
             "680564733841876926926749214863536422914/340282366920938463463374607431768211457";
         let (result, _) = run(noncoprime, u64::MAX);
@@ -5835,18 +5822,6 @@ mod tests {
             refusal.loci[0].path.as_ref().unwrap().as_str(),
             "/semantic_graph/nodes/0/body"
         );
-        let needed = smallest_allowance(|limit| {
-            matches!(run(noncoprime, limit).0, Err(ValidationFailure::Refused(_)))
-        });
-        assert!(matches!(
-            run(noncoprime, needed).0,
-            Err(ValidationFailure::Refused(_))
-        ));
-        if needed > 0 {
-            assert!(workspace_limited(
-                &run(noncoprime, needed - 1).0.unwrap_err()
-            ));
-        }
         let Err(ValidationFailure::Refused(zero_refusal)) = run("0", u64::MAX).0 else {
             panic!("positive zero refuses before reduction")
         };
@@ -5863,36 +5838,11 @@ mod tests {
         )
     }
 
-    /// Parses two ratios of `wide` digits and, when asked, compares them,
-    /// under `limit` bytes of live storage.
-    fn compare_under(limit: u64, compare: bool) -> Result<Ordering, ValidationFailure> {
-        let wide = "9".repeat(80);
-        let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = StorageBudget::new(StorageClass::Workspace, limit);
-        let mut cx = ReadContext::bounded(&bounds, &storage);
-        let parse = |cx: &mut ReadContext| -> Result<OrderPart<'static>, ValidationFailure> {
-            match (cx.exact_integer(&wide)?, cx.exact_integer("1")?) {
-                (Some(numerator), Some(denominator)) => {
-                    Ok(OrderPart::Ratio(numerator, denominator))
-                }
-                _ => panic!("canonical spellings"),
-            }
-        };
-        let big = parse(&mut cx)?;
-        let bigger = parse(&mut cx)?;
-        if compare {
-            big.compare(&bigger, &mut cx)
-        } else {
-            Ok(Ordering::Equal)
-        }
-    }
-
-    /// Two ratios compare by cross multiplication through the filament-exact
-    /// reserved entries: equal fractions are equal, and the products' limb
-    /// blocks reserve live storage (FR-038-AC-504, FR-038-AC-516).
-    #[trace("TC-472", "FR-038-AC-504")]
+    /// Exact scalar comparisons preserve value semantics without per-operation
+    /// cost accounting (FR-038-AC-508).
+    #[trace("TC-472", "FR-038-AC-508")]
     #[test]
-    fn ratio_parts_compare_exactly_and_reserve_the_products() {
+    fn ratio_parts_compare_exactly_without_cost_charges() {
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, 0);
         let mut cx = ReadContext::bounded(&bounds, &storage);
@@ -5905,15 +5855,6 @@ mod tests {
         );
         assert_eq!(third.compare(&half, &mut cx).unwrap(), Ordering::Less);
         assert_eq!(half.compare(&third, &mut cx).unwrap(), Ordering::Greater);
-
-        assert!(compare_under(u64::MAX, false).is_ok());
-        assert_eq!(compare_under(u64::MAX, true).unwrap(), Ordering::Equal);
-        let parse_only = smallest_allowance(|limit| compare_under(limit, false).is_ok());
-        let needed = smallest_allowance(|limit| compare_under(limit, true).is_ok());
-        assert!(needed > parse_only, "the products reserve live storage");
-        assert!(compare_under(needed, true).is_ok());
-        let denied = compare_under(needed - 1, true);
-        assert!(workspace_limited(&denied.unwrap_err()));
     }
 
     /// The wrappers of a declared field's type are written into blocks that

@@ -3333,7 +3333,7 @@ fn tc_048_timed_bound_checks_preserve_their_refusal_paths() {
         &at_node(root, "/body"),
     );
 
-    // The GCD of a non-reduced bound is charged at the body too.
+    // A non-reduced bound refuses at the body.
     let (non_reduced, root) = with_root(
         TIMED,
         "eventually",

@@ -1114,7 +1114,7 @@ fn claim_order(
 
 /// Records a task's integer priority in the sorted set of the claim:
 /// `true` when it is new, `false` when it repeats or is not an integer
-/// literal. The value is read by a parse that charges its limbs, and the set
+/// literal. The scalar is parsed under the reader's value bounds, and the set
 /// grows under the read context.
 fn record_priority(
     term: &CheckedTerm,
@@ -1819,7 +1819,7 @@ mod tests {
     }
 
     /// The priority set grows under the read context and its values are read by a
-    /// parse that reserves its limbs: for priorities that repeat, are
+    /// parse under value bounds: for priorities that repeat, are
     /// written as JSON numbers, exceed 128 bits or are not integers, the
     /// smallest sufficient bound admits and one byte below stops with the
     /// storage bound at the claim's graph locus (FR-038-AC-504).

@@ -567,18 +567,15 @@ pub(super) fn decimal_is_member(
     coefficient: &filament_exact::Integer,
     scale: u32,
     bounds: &filament_exact::Bounds,
-    storage: &filament_exact::StorageBudget,
 ) -> Result<bool, filament_exact::Stop> {
-    let Some(kind) = kind.exact_type(bounds, storage)? else {
+    let Some(kind) = kind.exact_type(bounds)? else {
         return Ok(false);
     };
     let effective = scale.max(kind.min_scale());
     let shift = u64::from(effective - scale);
     Ok(effective <= kind.max_scale()
-        && filament_exact::compare_shifted(coefficient, shift, kind.lower(), bounds, storage)?
-            .is_ge()
-        && filament_exact::compare_shifted(coefficient, shift, kind.upper(), bounds, storage)?
-            .is_le())
+        && filament_exact::compare_shifted(coefficient, shift, kind.lower(), bounds)?.is_ge()
+        && filament_exact::compare_shifted(coefficient, shift, kind.upper(), bounds)?.is_le())
 }
 
 impl ExactParse for ReadContext<'_> {
@@ -612,14 +609,8 @@ impl ExactParse for ReadContext<'_> {
         coefficient: &filament_exact::Integer,
         scale: u32,
     ) -> Result<bool, ValidationFailure> {
-        decimal_is_member(
-            kind,
-            coefficient,
-            scale,
-            &self.execution.bounds,
-            &self.execution.storage,
-        )
-        .map_err(ValidationFailure::Stopped)
+        decimal_is_member(kind, coefficient, scale, &self.execution.bounds)
+            .map_err(ValidationFailure::Stopped)
     }
 }
 

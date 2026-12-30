@@ -591,11 +591,7 @@ impl<'b> ReadContext<'b> {
         &mut self,
         text: &str,
     ) -> Result<Option<filament_exact::Integer>, ValidationFailure> {
-        match filament_exact::Integer::parse_canonical(
-            text,
-            &self.execution.bounds,
-            &self.execution.storage,
-        ) {
+        match filament_exact::Integer::parse_canonical(text, &self.execution.bounds) {
             Ok(value) => Ok(Some(value)),
             Err(filament_exact::Stop::Semantic(filament_exact::SemanticStop::IntegerSpelling)) => {
                 Ok(None)
@@ -635,25 +631,15 @@ impl<'b> ReadContext<'b> {
         numerator: &filament_exact::Integer,
         denominator: &filament_exact::Integer,
     ) -> Result<filament_exact::Rational, ValidationFailure> {
-        filament_exact::Rational::from_parts(
-            numerator,
-            denominator,
-            &self.execution.bounds,
-            &self.execution.storage,
-        )
-        .map_err(ValidationFailure::Stopped)
+        filament_exact::Rational::from_parts(numerator, denominator, &self.execution.bounds)
+            .map_err(ValidationFailure::Stopped)
     }
 
     fn integer_arithmetic(
         &self,
         operation: filament_exact::IntegerArithmetic<'_>,
     ) -> Result<filament_exact::Integer, ValidationFailure> {
-        match filament_exact::evaluate_integer_arithmetic(
-            operation,
-            None,
-            &self.execution.bounds,
-            &self.execution.storage,
-        ) {
+        match filament_exact::evaluate_integer_arithmetic(operation, None, &self.execution.bounds) {
             filament_exact::Outcome::Completed(value) => Ok(value),
             filament_exact::Outcome::Stopped(stop) => Err(ValidationFailure::Stopped(stop)),
         }
@@ -695,7 +681,6 @@ impl<'b> ReadContext<'b> {
             divisor,
             &filament_exact::IntegerDomain::Mathematical,
             &self.execution.bounds,
-            &self.execution.storage,
         ) {
             filament_exact::Outcome::Completed(value) => Ok(Some(value)),
             filament_exact::Outcome::Stopped(stop) => Err(ValidationFailure::Stopped(stop)),
@@ -707,7 +692,7 @@ impl<'b> ReadContext<'b> {
         value: &filament_exact::Integer,
     ) -> Result<filament_exact::Integer, ValidationFailure> {
         value
-            .checked_copy(&self.execution.bounds, &self.execution.storage)
+            .checked_copy(&self.execution.bounds)
             .map_err(ValidationFailure::Stopped)
     }
 
