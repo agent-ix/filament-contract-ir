@@ -60,11 +60,11 @@ pub fn role(role: impl Into<String>) -> Role {
 }
 
 pub fn origin(role: Role, ordinal: u64) -> Origin {
-    Origin::construct(role, ordinal, &bounds(), &storage()).unwrap()
+    Origin::construct(role, ordinal)
 }
 
 pub fn location(node: NodeKey, occurrence: Origin) -> Location {
-    Location::construct(node, occurrence, &bounds(), &storage()).unwrap()
+    Location::construct(node, occurrence)
 }
 
 pub fn variant(owner: NodeKey, case: impl Into<String>) -> Result<VariantId, Stop> {
