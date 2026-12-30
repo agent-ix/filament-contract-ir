@@ -675,7 +675,7 @@ fn join_shapes_runtime_inner<'a>(
 ) -> Result<storage::LeasedVec<SelectedModelEnumShapeRow>, RuntimeEnumError> {
     let mut required_ids = storage::LeasedVec::with_capacity(cx.storage(), 0)?;
     for id in required {
-        cx.visit(id)?;
+        cx.poll()?;
         required_ids.insert_unique(id)?;
     }
     let enums = SelectedModelEnums::from_stage_rows_inner(
@@ -856,6 +856,55 @@ mod bounded_read_tests {
             Err(SelectedModelEnumBoundedError::Stopped(
                 Stop::Cancelled { .. }
             ))
+        ));
+    }
+
+    #[test]
+    fn reached_shape_refusal_precedes_later_unreached_required_id_text() {
+        let package = package();
+        let first = package
+            .node_ids_ascending()
+            .next()
+            .expect("fixture package has a graph node")
+            .clone();
+        let mut later_unreached = first.clone();
+        later_unreached.package = std::sync::Arc::from("unreached-".repeat(32));
+        let shape = SelectedModelEnumShapeRow {
+            structural_node: first.clone(),
+            node_key: crate::exact_fixture::node_key(
+                "bounded-model-enum-order",
+                vec![filament_exact::PathSegment::Text("enum".into())],
+                0,
+            )
+            .unwrap(),
+            selected_document: "document".into(),
+            original_identity: "declaration".into(),
+            shape: crate::exact_fixture::enum_shape(false, []),
+            cases: vec![],
+        };
+        let mut limits = *crate::exact_fixture::bounds().limits();
+        limits.text_input_bytes = 64;
+        let bounds = Bounds::new(limits, filament_exact::Cancel::new());
+        let storage = crate::exact_fixture::storage();
+        let required = [&first, &later_unreached];
+        let error = join_shapes_reached_runtime_bounded(
+            &package,
+            SelectedModelEnumRows {
+                declarations: &[],
+                members: &[],
+                shapes: &[shape],
+            },
+            required,
+            &bounds,
+            &storage,
+        )
+        .expect_err("the first reached malformed shape is the first refusal");
+        assert!(matches!(
+            error,
+            SelectedModelEnumBoundedError::Refused(SelectedModelEnumError {
+                code: SelectedModelEnumErrorCode::UnavailableWitness,
+                ..
+            })
         ));
     }
 }
