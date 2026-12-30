@@ -122,7 +122,6 @@ mod tests {
             Ok(true)
         );
         assert_eq!(owner.live(), 0);
-        assert_eq!(owner.live(), 0);
     }
 
     #[trace("FR-038-AC-516", "FR-038-AC-668")]

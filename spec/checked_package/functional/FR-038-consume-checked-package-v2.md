@@ -488,10 +488,11 @@ pointer and no partial package, and takes precedence over a structural
 validation result that was not yet computed.
 
 Arithmetic inside the reader (parsing validated decimal digits, the greatest
-common divisor of operands) is admitted by the caller's Exact `Bounds` and
-reserves its limb storage from the caller's `StorageBudget` before each block
-is requested; it adds no validation visits. Operand size is checked against the
-value limits before the arithmetic starts (AC-508).
+common divisor of operands) is admitted by the caller's Exact `Bounds`, which
+enforces value limits and cancellation; scalar temporary operation cost is not
+charged to the caller's `StorageBudget`. These operations add no validation
+visits. Reader-owned backing and diagnostic buffers remain bounded by the
+caller's `StorageBudget` before growth (AC-508).
 
 ### Reading
 
@@ -7211,12 +7212,12 @@ owner reported.
   Denied>`) before each growth of the walker's task and pending stacks,
   reserving exactly the full new capacity it asks, and that returns the denial
   instead of walking further.
-- `agent-ix/filament-exact`: operations that take the caller's `&Bounds` and
-  `&StorageBudget`, for parsing a signed decimal integer from text, and for
-  integer addition, multiplication, exact division and greatest common
-  divisor, each reserving the full size of every limb block it requests
-  before requesting it and returning the original `Stop`; comparison and sign
-  tests allocate nothing.
+- `agent-ix/filament-exact`: operations that take the caller's `&Bounds` for
+  parsing a signed decimal integer from text and for integer addition,
+  multiplication, exact division and greatest common divisor. They enforce
+  scalar value limits and cancellation without charging temporary operation
+  cost to the caller. Reader-owned backing and diagnostic allocations remain
+  reserved before growth; comparison and sign tests allocate nothing.
 
 ### Bounded reader admission
 

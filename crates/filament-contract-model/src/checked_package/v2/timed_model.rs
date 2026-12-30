@@ -1689,8 +1689,8 @@ impl Graph<'_> {
         };
         let value = term.and_then(spelling).ok_or_else(|| invalid(cx))?;
         let exact = ExactMagnitude::from_wire(value).ok_or_else(|| invalid(cx))?;
-        // The strict shape has checked nonnegative decimal syntax. Shared
-        // reserved arithmetic charges a conservative reduction-work bound.
+        // The strict shape has checked nonnegative decimal syntax. Exact
+        // scalar reduction enforces value bounds without operation-cost charges.
         if positive && exact.zero
             || !super::natural::coprime(exact.numerator, exact.denominator, cx, at.site())?
         {
@@ -2453,8 +2453,7 @@ impl OrderPart<'_> {
         }
     }
 
-    /// The order of two parts. Two ratios compare by cross multiplication,
-    /// each product's limb blocks charged before they are requested.
+    /// The order of two parts. Two ratios compare by exact cross multiplication.
     fn compare(&self, other: &Self, cx: &mut ReadContext) -> Result<Ordering, ValidationFailure> {
         Ok(match (self, other) {
             (Self::End, Self::End) | (Self::Start, Self::Start) => Ordering::Equal,
@@ -5815,7 +5814,7 @@ mod tests {
         assert_eq!(result, Ok(()));
         let noncoprime =
             "680564733841876926926749214863536422914/340282366920938463463374607431768211457";
-        let (result, _) = run(noncoprime, 0);
+        let (result, _) = run(noncoprime, u64::MAX);
         let Err(ValidationFailure::Refused(refusal)) = result else {
             panic!("nonreduced quantity refuses")
         };
@@ -5828,7 +5827,7 @@ mod tests {
             refusal.loci[0].path.as_ref().unwrap().as_str(),
             "/semantic_graph/nodes/0/body"
         );
-        let Err(ValidationFailure::Refused(zero_refusal)) = run("0", 0).0 else {
+        let Err(ValidationFailure::Refused(zero_refusal)) = run("0", u64::MAX).0 else {
             panic!("positive zero refuses before reduction")
         };
         assert_eq!(
