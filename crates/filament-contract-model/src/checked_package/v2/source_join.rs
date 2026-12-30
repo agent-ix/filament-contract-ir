@@ -127,7 +127,6 @@ impl ExactParse for Parser<'_> {
             coefficient,
             scale,
             self.bounds,
-            self.storage,
         )
     }
 }

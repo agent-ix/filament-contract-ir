@@ -567,9 +567,8 @@ pub(super) fn decimal_is_member(
     coefficient: &filament_exact::Integer,
     scale: u32,
     bounds: &filament_exact::Bounds,
-    storage: &filament_exact::StorageBudget,
 ) -> Result<bool, filament_exact::Stop> {
-    let Some(kind) = kind.exact_type(bounds, storage)? else {
+    let Some(kind) = kind.exact_type(bounds)? else {
         return Ok(false);
     };
     let effective = scale.max(kind.min_scale());
@@ -617,7 +616,6 @@ impl ExactParse for ReadContext<'_> {
             coefficient,
             scale,
             &self.execution.bounds,
-            &self.execution.storage,
         )
         .map_err(ValidationFailure::Stopped)
     }

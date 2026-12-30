@@ -3231,7 +3231,7 @@ pub(super) fn project_record_field_type_bounded_core(
         MemberType::JsonObject => ValueType::JsonObject,
         MemberType::DecimalRange(bounds) => {
             let decimal = bounds
-                .exact_type(&budget.bounds, &budget.storage)
+                .exact_type(&budget.bounds)
                 .map_err(ProjectionBudget::stopped)?
                 .ok_or_else(|| {
                     refusal(
@@ -3761,7 +3761,7 @@ pub(super) fn project_record_field_type(
         MemberType::JsonObject => ValueType::JsonObject,
         MemberType::DecimalRange(bounds) => {
             let decimal = bounds
-                .exact_type(budget.bounds(), budget.storage())
+                .exact_type(budget.bounds())
                 .map_err(|stop| ExactTypeProjectionError::stopped(budget, stop))?
                 .ok_or_else(|| {
                     refuse!(
