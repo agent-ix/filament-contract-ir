@@ -81,7 +81,7 @@ fn text_scalars(text: &str, bounds: &Bounds) -> Result<(), Stop> {
     Ok(())
 }
 
-fn integer(text: &str, bounds: &Bounds, storage: &StorageBudget) -> Result<Option<Integer>, Stop> {
+fn integer(text: &str, bounds: &Bounds) -> Result<Option<Integer>, Stop> {
     match Integer::parse_canonical(text, bounds) {
         Ok(integer) => Ok(Some(integer)),
         Err(Stop::Semantic(SemanticStop::IntegerSpelling)) => Ok(None),
@@ -220,14 +220,14 @@ pub(in crate::checked_package::v2) fn decode<'a>(
         LiteralKind::Boolean => CheckedLiteralValue::Boolean(present!(value.as_bool())),
         LiteralKind::Integer => {
             let text = present!(value.as_str().or_else(|| value.number_text()));
-            CheckedLiteralValue::Integer(present!(integer(text, bounds, storage)?))
+            CheckedLiteralValue::Integer(present!(integer(text, bounds)?))
         }
         LiteralKind::Rational | LiteralKind::Quantity => {
             let text = present!(value.as_str());
             let (numerator, denominator) = split_ratio(text, bounds)?;
             CheckedLiteralValue::Rational {
-                numerator: present!(integer(numerator, bounds, storage)?),
-                denominator: present!(integer(denominator, bounds, storage)?),
+                numerator: present!(integer(numerator, bounds)?),
+                denominator: present!(integer(denominator, bounds)?),
             }
         }
         LiteralKind::Decimal => {
@@ -264,7 +264,7 @@ pub(in crate::checked_package::v2) fn decode<'a>(
                 scratch_text(&[magnitude], bounds, storage)?
             };
             CheckedLiteralValue::Decimal {
-                coefficient: present!(integer(&canonical, bounds, storage)?),
+                coefficient: present!(integer(&canonical, bounds)?),
                 scale,
             }
         }
