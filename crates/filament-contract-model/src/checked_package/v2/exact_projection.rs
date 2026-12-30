@@ -1299,25 +1299,6 @@ fn validate_source_collection_row(
             )
         })?)
     };
-    if form != CompositeTypeForm::Map && row.key_node.is_some() {
-        return Err(match key_policy {
-            CollectionKeyErrorPolicy::ExactIdentity => source_collection_error(
-                requested,
-                id,
-                ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
-                work,
-            ),
-            CollectionKeyErrorPolicy::TypedCollectionKey => {
-                *collection_key_mismatch = true;
-                source_collection_error(
-                    requested,
-                    id,
-                    ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
-                    work,
-                )
-            }
-        });
-    }
     if form == CompositeTypeForm::Map {
         poll_bounded_step(
             work,
@@ -1365,6 +1346,25 @@ fn validate_source_collection_row(
             requested,
             work,
         ));
+    }
+    if form != CompositeTypeForm::Map && row.key_node.is_some() {
+        return Err(match key_policy {
+            CollectionKeyErrorPolicy::ExactIdentity => source_collection_error(
+                requested,
+                id,
+                ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
+                work,
+            ),
+            CollectionKeyErrorPolicy::TypedCollectionKey => {
+                *collection_key_mismatch = true;
+                source_collection_error(
+                    requested,
+                    id,
+                    ExactTypeProjectionErrorCode::MismatchedIdentityWitness,
+                    work,
+                )
+            }
+        });
     }
     let shape_matches = match (row.value_type.as_ref(), kind, form) {
         (ValueType::Collection(collection), Some(kind), _) => {
@@ -5635,6 +5635,9 @@ mod tests {
                 node("json_object","scalar_type","json_object","json_object",empty.clone()),
                 map("bytes-map","bytes"),
                 map("json-map","json_object"),
+                node("sequence","composite_type","sequence","sequence",
+                    json!({"term":"aggregate","members":[{"term":"reference","target":id("boolean")}]})
+                ),
                 node("uuid","scalar_type","uuid","uuid",empty.clone()),
                 node("timestamp","scalar_type","timestamp","timestamp",empty.clone()),
                 range("range1000","0","1000"),
@@ -5764,6 +5767,37 @@ mod tests {
                 ))
             ));
         }
+    }
+
+    #[test]
+    fn missing_collection_element_precedes_an_extra_key_on_a_non_map_row() {
+        let package = fixture();
+        let identities = SelectedExactIdentities::empty();
+        let bounds = crate::exact_fixture::bounds();
+        let storage = crate::exact_fixture::storage();
+        let sequence = checked_id("sequence");
+        let row = SelectedSourceCollectionRow {
+            structural_node: sequence.clone(),
+            base_node: sequence.clone(),
+            key_node: Some(checked_id("bytes")),
+            element_node: checked_id("missing-element"),
+            value_type: crate::exact_fixture::collection(CollectionType::new(
+                CollectionKind::Sequence,
+                ValueType::Boolean,
+                None,
+            ))
+            .into(),
+        };
+        let error = identities
+            .with_source_collection_rows_bounded(&package, [row], &bounds, &storage)
+            .expect_err("the missing element keeps its original Exact refusal precedence");
+        assert!(matches!(
+            error,
+            ExactTypeProjectionBoundedError::Refused(ExactTypeProjectionError {
+                code: ExactTypeProjectionErrorCode::UnknownNode,
+                ..
+            })
+        ));
     }
 
     #[test]
