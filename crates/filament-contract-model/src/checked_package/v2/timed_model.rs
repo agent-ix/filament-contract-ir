@@ -5776,9 +5776,9 @@ mod tests {
         assert!(stopped, "the short run stopped at the storage bound");
     }
 
-    #[trace("TC-472", "FR-038-AC-516", "FR-038-AC-511")]
+    #[trace("TC-472", "FR-038-AC-508", "FR-038-AC-516", "FR-038-AC-511")]
     #[test]
-    fn timed_exact_magnitudes_use_reserved_reduction_and_keep_the_semantic_fault() {
+    fn timed_exact_magnitudes_keep_value_limits_and_semantic_faults() {
         if !crate::checked_package::v2::test_support::specification_dir_present() {
             return;
         }
@@ -5811,18 +5811,11 @@ mod tests {
         };
         let coprime =
             "340282366920938463463374607431768211457/340282366920938463463374607431768211459";
-        let (result, _) = run(coprime, u64::MAX);
+        let (result, _) = run(coprime, 0);
         assert_eq!(result, Ok(()));
-        let needed = smallest_allowance(|limit| run(coprime, limit).0 == Ok(()));
-        assert!(needed > 0);
-        assert_eq!(run(coprime, needed).0, Ok(()));
-        for limit in [0, needed / 2, needed - 1] {
-            let (result, _storage) = run(coprime, limit);
-            assert!(workspace_limited(&result.unwrap_err()));
-        }
         let noncoprime =
             "680564733841876926926749214863536422914/340282366920938463463374607431768211457";
-        let (result, _) = run(noncoprime, u64::MAX);
+        let (result, _) = run(noncoprime, 0);
         let Err(ValidationFailure::Refused(refusal)) = result else {
             panic!("nonreduced quantity refuses")
         };
@@ -5835,19 +5828,7 @@ mod tests {
             refusal.loci[0].path.as_ref().unwrap().as_str(),
             "/semantic_graph/nodes/0/body"
         );
-        let needed = smallest_allowance(|limit| {
-            matches!(run(noncoprime, limit).0, Err(ValidationFailure::Refused(_)))
-        });
-        assert!(matches!(
-            run(noncoprime, needed).0,
-            Err(ValidationFailure::Refused(_))
-        ));
-        if needed > 0 {
-            assert!(workspace_limited(
-                &run(noncoprime, needed - 1).0.unwrap_err()
-            ));
-        }
-        let Err(ValidationFailure::Refused(zero_refusal)) = run("0", u64::MAX).0 else {
+        let Err(ValidationFailure::Refused(zero_refusal)) = run("0", 0).0 else {
             panic!("positive zero refuses before reduction")
         };
         assert_eq!(
@@ -5863,36 +5844,11 @@ mod tests {
         )
     }
 
-    /// Parses two ratios of `wide` digits and, when asked, compares them,
-    /// under `limit` bytes of live storage.
-    fn compare_under(limit: u64, compare: bool) -> Result<Ordering, ValidationFailure> {
-        let wide = "9".repeat(80);
-        let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage = StorageBudget::new(StorageClass::Workspace, limit);
-        let mut cx = ReadContext::bounded(&bounds, &storage);
-        let parse = |cx: &mut ReadContext| -> Result<OrderPart<'static>, ValidationFailure> {
-            match (cx.exact_integer(&wide)?, cx.exact_integer("1")?) {
-                (Some(numerator), Some(denominator)) => {
-                    Ok(OrderPart::Ratio(numerator, denominator))
-                }
-                _ => panic!("canonical spellings"),
-            }
-        };
-        let big = parse(&mut cx)?;
-        let bigger = parse(&mut cx)?;
-        if compare {
-            big.compare(&bigger, &mut cx)
-        } else {
-            Ok(Ordering::Equal)
-        }
-    }
-
-    /// Two ratios compare by cross multiplication through the filament-exact
-    /// reserved entries: equal fractions are equal, and the products' limb
-    /// blocks reserve live storage (FR-038-AC-504, FR-038-AC-516).
-    #[trace("TC-472", "FR-038-AC-504")]
+    /// Exact scalar comparisons preserve value semantics without per-operation
+    /// cost accounting (FR-038-AC-508).
+    #[trace("TC-472", "FR-038-AC-508")]
     #[test]
-    fn ratio_parts_compare_exactly_and_reserve_the_products() {
+    fn ratio_parts_compare_exactly_without_cost_charges() {
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
         let storage = StorageBudget::new(StorageClass::Workspace, 0);
         let mut cx = ReadContext::bounded(&bounds, &storage);
@@ -5905,15 +5861,6 @@ mod tests {
         );
         assert_eq!(third.compare(&half, &mut cx).unwrap(), Ordering::Less);
         assert_eq!(half.compare(&third, &mut cx).unwrap(), Ordering::Greater);
-
-        assert!(compare_under(u64::MAX, false).is_ok());
-        assert_eq!(compare_under(u64::MAX, true).unwrap(), Ordering::Equal);
-        let parse_only = smallest_allowance(|limit| compare_under(limit, false).is_ok());
-        let needed = smallest_allowance(|limit| compare_under(limit, true).is_ok());
-        assert!(needed > parse_only, "the products reserve live storage");
-        assert!(compare_under(needed, true).is_ok());
-        let denied = compare_under(needed - 1, true);
-        assert!(workspace_limited(&denied.unwrap_err()));
     }
 
     /// The wrappers of a declared field's type are written into blocks that

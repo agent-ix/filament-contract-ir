@@ -239,6 +239,25 @@ pub(in crate::checked_package::v2) fn decode<'a>(
                 bounds.limits().scale_expansion,
                 scale as u128,
             )?;
+            let mut significant = false;
+            let mut digit_count = 0_u128;
+            for byte in whole
+                .strip_prefix('-')
+                .unwrap_or(whole)
+                .bytes()
+                .chain(fractional.bytes())
+            {
+                bounds.poll()?;
+                if significant || byte != b'0' {
+                    significant = true;
+                    digit_count += 1;
+                }
+            }
+            check_size(
+                LimitKind::DecimalDigits,
+                bounds.limits().decimal_digits,
+                digit_count.max(1),
+            )?;
             let digits = scratch_text(&[whole, fractional], bounds, storage)?;
             let negative = digits.starts_with('-');
             let magnitude = digits.strip_prefix('-').unwrap_or(&digits);
@@ -251,11 +270,6 @@ pub(in crate::checked_package::v2) fn decode<'a>(
                 leading += 1;
             }
             let magnitude = &magnitude[leading..];
-            check_size(
-                LimitKind::DecimalDigits,
-                bounds.limits().decimal_digits,
-                magnitude.len().max(1) as u128,
-            )?;
             let canonical = if magnitude.is_empty() {
                 scratch_text(&["0"], bounds, storage)?
             } else if negative {
@@ -323,6 +337,68 @@ pub(in crate::checked_package::v2) fn decode<'a>(
         LiteralKind::None => return Ok(None),
         LiteralKind::Reference => CheckedLiteralValue::Reference(present!(value.as_str())),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use filament_exact::{Cancel, ValueLimits};
+    use ix_trace_rs::trace;
+
+    fn bounds_with(integer_bits: u64, decimal_digits: u64, text_scalars: u64) -> Bounds {
+        let unbounded = u64::MAX;
+        Bounds::new(
+            ValueLimits {
+                integer_bits,
+                decimal_digits,
+                scale_expansion: unbounded,
+                text_input_bytes: unbounded,
+                text_scalars,
+                normalized_scalars: unbounded,
+                unit_edges: unbounded,
+                value_occurrences: unbounded,
+            },
+            Cancel::new(),
+        )
+    }
+
+    #[trace("FR-038-AC-516")]
+    #[test]
+    fn scalar_value_limits_refuse_before_temporary_cost_is_charged() {
+        let storage = StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
+        let integer = CheckedJson::from_value(&serde_json::json!("256")).unwrap();
+        let bounds = bounds_with(8, u64::MAX, u64::MAX);
+        assert!(matches!(
+            decode(LiteralKind::Integer, &integer, &bounds, &storage),
+            Err(Stop::ValueLimit {
+                limit: LimitKind::IntegerBits,
+                bound: 8,
+                ..
+            })
+        ));
+
+        let decimal = CheckedJson::from_value(&serde_json::json!("1234")).unwrap();
+        let bounds = bounds_with(u64::MAX, 3, u64::MAX);
+        assert!(matches!(
+            decode(LiteralKind::Decimal, &decimal, &bounds, &storage),
+            Err(Stop::ValueLimit {
+                limit: LimitKind::DecimalDigits,
+                bound: 3,
+                ..
+            })
+        ));
+
+        let text = CheckedJson::from_value(&serde_json::json!("four")).unwrap();
+        let bounds = bounds_with(u64::MAX, u64::MAX, 3);
+        assert!(matches!(
+            decode(LiteralKind::Text, &text, &bounds, &storage),
+            Err(Stop::ValueLimit {
+                limit: LimitKind::TextScalars,
+                bound: 3,
+                ..
+            })
+        ));
+    }
 }
 
 impl CheckedTerm {
