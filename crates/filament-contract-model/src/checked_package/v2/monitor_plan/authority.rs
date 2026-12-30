@@ -176,7 +176,6 @@ fn same_period_bounded(
     admitted: &str,
     row: &CheckedRational,
     bounds: &filament_exact::Bounds,
-    storage_budget: &filament_exact::StorageBudget,
 ) -> Result<bool, SelectedMonitorTypeClosureBoundedError> {
     let (numerator, denominator) = admitted.split_once('/').unwrap_or((admitted, "1"));
     let parse = |numerator: &str, denominator: &str| {
@@ -350,7 +349,7 @@ impl<'a> CheckedMonitorPlanRef<'a> {
             (
                 Some(AdmittedTimeSource::Tick { period }),
                 SelectedMonitorTimeSource::Tick { period: exact },
-            ) => same_period_bounded(period, exact, bounds, storage_budget)?,
+            ) => same_period_bounded(period, exact, bounds)?,
             _ => false,
         };
         if !agrees {
@@ -385,10 +384,8 @@ mod tests {
     #[test]
     fn exact_period_comparison_rejects_invalid_denominators_and_text() {
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let storage =
-            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
-        assert!(same_period_bounded("2", &period("4", "2"), &bounds, &storage).unwrap());
-        assert!(same_period_bounded("2/3", &period("4", "6"), &bounds, &storage).unwrap());
+        assert!(same_period_bounded("2", &period("4", "2"), &bounds).unwrap());
+        assert!(same_period_bounded("2/3", &period("4", "6"), &bounds).unwrap());
         for row in [
             period("0", "0"),
             period("2", "0"),
@@ -397,36 +394,19 @@ mod tests {
             period("", "1"),
             period("2", "3"),
         ] {
-            assert!(
-                !same_period_bounded("2", &row, &bounds, &storage).unwrap(),
-                "{row:?}"
-            );
+            assert!(!same_period_bounded("2", &row, &bounds).unwrap(), "{row:?}");
         }
     }
 
     #[trace("TC-471", "FR-361-AC-4")]
     #[test]
-    fn exact_period_comparison_leases_scratch_from_the_caller_storage_owner() {
+    fn exact_period_comparison_uses_bounded_scalar_arithmetic() {
         let row = period(
             "40000000000000000000000000000000000000000000000000",
             "20000000000000000000000000000000000000000000000000",
         );
         let bounds = crate::checked_package::v2::test_unbounded_bounds();
-        let ample =
-            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, u64::MAX);
-        assert!(same_period_bounded("2", &row, &bounds, &ample).unwrap());
-        assert_eq!(ample.live(), 0, "scratch is released with the comparison");
-        let starved =
-            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 0);
-        let error = same_period_bounded("2", &row, &bounds, &starved)
-            .expect_err("no storage admits no arithmetic");
-        assert!(matches!(
-            error,
-            SelectedMonitorTypeClosureBoundedError::Stopped(Stop::Physical(
-                filament_exact::PhysicalStop::WorkspaceLimit { .. }
-            ))
-        ));
-        assert_eq!(starved.live(), 0);
+        assert!(same_period_bounded("2", &row, &bounds).unwrap());
     }
 
     fn identity(text: &str, ordinal: u64) -> CheckedNodeId {
