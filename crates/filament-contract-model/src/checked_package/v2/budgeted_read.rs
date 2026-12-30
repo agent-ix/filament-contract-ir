@@ -213,7 +213,7 @@ impl CheckedPackageV2 {
                         .chain(data.document_pointer.as_mut())
                         .try_for_each(|pointer| Self::retain_pointer(pointer, budget))
                 } else {
-                    Ok(())
+                    refusal.retain_building_pointer_storage(budget.bounds(), budget.storage())
                 }
                 .and_then(|()| {
                     let shared = refusal.shared_bytes(budget.bounds(), budget.storage())?;

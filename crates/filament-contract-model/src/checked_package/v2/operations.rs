@@ -9021,7 +9021,7 @@ mod tests {
     };
     use crate::checked_package::common::storage_probe::{is_storage_failure, smallest_unstopped};
     use crate::checked_package::shared::{
-        CheckedArtifactRef, CheckedPackageLimit, CheckedSelection, JsonPointer,
+        CheckedArtifactRef, CheckedSelection, JsonPointer,
     };
     use ix_trace_rs::trace;
     use serde_json::{json, Value};

@@ -18,28 +18,6 @@ pub(crate) const fn arc_str_bytes(len: usize) -> usize {
     header.saturating_add(len).saturating_add(align - 1) / align * align
 }
 
-fn arc_allocation_bytes<T>() -> Result<u64, filament_exact::Stop> {
-    let counter = std::alloc::Layout::new::<std::sync::atomic::AtomicUsize>();
-    let header = counter
-        .extend(counter)
-        .map(|(layout, _)| layout)
-        .and_then(|header| {
-            header
-                .extend(std::alloc::Layout::new::<T>())
-                .map(|(layout, _)| layout)
-        })
-        .map_err(|_| {
-            filament_exact::Stop::Physical(filament_exact::PhysicalStop::Capacity {
-                requested: filament_exact::Needed::Unrepresentable,
-            })
-        })?;
-    u64::try_from(header.pad_to_align().size()).map_err(|_| {
-        filament_exact::Stop::Physical(filament_exact::PhysicalStop::Capacity {
-            requested: filament_exact::Needed::Unrepresentable,
-        })
-    })
-}
-
 fn triomphe_arc_allocation_bytes<T>() -> Result<u64, filament_exact::Stop> {
     let header = std::alloc::Layout::new::<std::sync::atomic::AtomicUsize>()
         .extend(std::alloc::Layout::new::<T>())
@@ -85,6 +63,7 @@ impl<'de> serde::de::DeserializeSeed<'de> for SharedText {
 #[cfg(test)]
 mod refusal_backing_allocation_tests {
     use super::*;
+    use ix_trace_rs::trace;
 
     fn refusal() -> CheckedPackageRefusal {
         CheckedPackageRefusal::new(RefusalFields {
@@ -97,6 +76,80 @@ mod refusal_backing_allocation_tests {
         })
     }
 
+    fn refusal_with_pointers() -> CheckedPackageRefusal {
+        CheckedPackageRefusal::new(RefusalFields {
+            code: CheckedPackageRefusalCode::MalformedWire,
+            path: Some(JsonPointer::parse("/path").unwrap()),
+            cause: None,
+            locus: None,
+            contract_version: None,
+            document_pointer: Some(JsonPointer::parse("/document").unwrap()),
+        })
+    }
+
+    fn admitted_refusal_with_pointers(
+        owner: &filament_exact::StorageBudget,
+    ) -> CheckedPackageRefusal {
+        let bounds = crate::exact_fixture::bounds();
+        let mut value = refusal_with_pointers();
+        value
+            .with_building_storage(owner.reserve(0).unwrap())
+            .unwrap();
+        value
+            .retain_building_pointer_storage(&bounds, owner)
+            .unwrap();
+        let wrapper = triomphe_arc_allocation_bytes::<RefusalAllocation>().unwrap();
+        value
+            .retain_storage(owner.reserve(wrapper).unwrap(), &bounds, owner)
+            .unwrap()
+    }
+
+    #[trace("TC-472", "FR-038-AC-511")]
+    #[test]
+    fn retained_refusal_clone_keeps_its_reservation_until_the_last_clone() {
+        let owner =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
+        let value = admitted_refusal_with_pointers(&owner);
+        let held = owner.live();
+        assert!(held > 0);
+        let clone = value.clone();
+        drop(value);
+        assert_eq!(owner.live(), held);
+        assert_eq!(clone.primary_path().unwrap().as_str(), "/path");
+        drop(clone);
+        assert_eq!(owner.live(), 0);
+    }
+
+    #[trace("TC-472", "FR-038-AC-511")]
+    #[test]
+    fn extracted_refusal_pointers_keep_only_their_shared_backing_alive() {
+        let owner =
+            filament_exact::StorageBudget::new(filament_exact::StorageClass::Workspace, 4096);
+        let value = admitted_refusal_with_pointers(&owner);
+        let held = owner.live();
+        let path_address = value.primary_path().unwrap().as_str().as_ptr();
+        let document_address = value.document_pointer().unwrap().as_str().as_ptr();
+        let path = value.primary_path().unwrap().clone();
+        let document = value.document_pointer().unwrap().clone();
+        assert_eq!(path.as_str().as_ptr(), path_address);
+        assert_eq!(document.as_str().as_ptr(), document_address);
+        assert_eq!(owner.live(), held);
+
+        drop(value);
+        let pointers_held = owner.live();
+        assert!(pointers_held > 0 && pointers_held < held);
+        assert_eq!(path.as_str(), "/path");
+        assert_eq!(document.as_str(), "/document");
+        let path_clone = path.clone();
+        drop(path);
+        assert_eq!(owner.live(), pointers_held);
+        drop(path_clone);
+        assert!(owner.live() > 0);
+        drop(document);
+        assert_eq!(owner.live(), 0);
+    }
+
+    #[trace("TC-472", "FR-038-AC-511")]
     #[test]
     fn both_building_allocations_fail_typed_and_release_the_lease() {
         for fail_data in [false, true] {
@@ -129,6 +182,7 @@ mod refusal_backing_allocation_tests {
         }
     }
 
+    #[trace("TC-472", "FR-038-AC-511")]
     #[test]
     fn retained_refusal_allocation_failure_is_typed_and_releases_the_lease() {
         let owner =
@@ -601,6 +655,43 @@ impl JsonPointer {
             PointerText::Admitted(value) => self.0 = PointerText::Admitted(value),
         }
         Ok(())
+    }
+
+    /// Move this plain pointer's already-reserved text bytes into a shared
+    /// allocation, reserving only the allocation header from its owner.
+    fn retain_building_storage(
+        &mut self,
+        building: &mut filament_exact::StorageLease,
+        bounds: &filament_exact::Bounds,
+        owner: &filament_exact::StorageBudget,
+    ) -> Result<u64, filament_exact::Stop> {
+        match std::mem::take(self).0 {
+            PointerText::Plain(text) => {
+                let text_bytes = text.len() as u64;
+                let header_bytes = triomphe_arc_allocation_bytes::<PointerAllocation>()?;
+                let mut storage = owner.reserve(header_bytes)?;
+                let text_storage = building.split(text_bytes).ok_or_else(|| {
+                    filament_exact::Stop::Physical(filament_exact::PhysicalStop::Capacity {
+                        requested: filament_exact::Needed::Unrepresentable,
+                    })
+                })?;
+                storage
+                    .merge(text_storage)
+                    .expect("pointer and refusal leases have the same owner");
+                let value = PointerAllocation {
+                    text,
+                    _storage: storage,
+                };
+                self.0 = PointerText::Admitted(filament_exact::StorageBox::admitted(
+                    value, bounds, owner,
+                )?);
+                Ok(text_bytes)
+            }
+            PointerText::Admitted(value) => {
+                self.0 = PointerText::Admitted(value);
+                Ok(0)
+            }
+        }
     }
 
     pub(super) fn unowned_bytes(&self) -> u64 {
@@ -1142,6 +1233,45 @@ impl CheckedPackageRefusal {
             RefusalBacking::BuildingLeased { reservation, .. } => reservation.bytes(),
             RefusalBacking::Building(_) | RefusalBacking::Admitted(_) => 0,
         }
+    }
+
+    /// Move each plain pointer's text bytes out of an already-leased refusal
+    /// into independently cloneable backing. A pointer can outlive the refusal
+    /// that exposed it, so leaving it as `Plain` would let a cloned pointer
+    /// outlive the lease for its text. Splitting the existing reservation
+    /// avoids charging the text bytes twice.
+    pub(crate) fn retain_building_pointer_storage(
+        &mut self,
+        bounds: &filament_exact::Bounds,
+        owner: &filament_exact::StorageBudget,
+    ) -> Result<(), filament_exact::Stop> {
+        let RefusalBacking::BuildingLeased {
+            data,
+            reservation,
+            credited_payload_bytes,
+        } = &mut self.0
+        else {
+            return Ok(());
+        };
+        let data =
+            triomphe::Arc::get_mut(data).expect("leased refusal data is unique while building");
+        let reservation = triomphe::Arc::get_mut(reservation)
+            .expect("building refusal reservation is unique before publication");
+        let mut transferred = 0_u64;
+        data.loci
+            .iter_mut()
+            .filter_map(|location| location.path.as_mut())
+            .chain(data.document_pointer.as_mut())
+            .try_for_each(|pointer| {
+                transferred = transferred.saturating_add(pointer.retain_building_storage(
+                    reservation,
+                    bounds,
+                    owner,
+                )?);
+                Ok::<(), filament_exact::Stop>(())
+            })?;
+        *credited_payload_bytes = credited_payload_bytes.saturating_sub(transferred);
+        Ok(())
     }
 
     /// Payload bytes already covered by the read allocation transferred into

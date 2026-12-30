@@ -2748,26 +2748,6 @@ impl SelectedExactIdentities {
         .map_err(|(error, _)| bounded_projection_error(error))
     }
 
-    /// Join borrowed source collection rows while preserving their original
-    /// producer indices for diagnostics.
-    pub(super) fn with_indexed_source_collection_rows_ref_bounded<'r>(
-        &self,
-        package: &CheckedPackageV2,
-        rows: impl IntoIterator<Item = (usize, &'r SelectedSourceCollectionRow)>,
-        bounds: &Bounds,
-        storage: &StorageBudget,
-    ) -> Result<Self, ExactTypeProjectionBoundedError> {
-        let mut budget = bounded_projection_budget(bounds, storage);
-        self.with_indexed_source_collection_claims(
-            package,
-            rows.into_iter()
-                .map(|(index, row)| (index, storage::RowClaim::Borrowed(row))),
-            &mut budget,
-            CollectionKeyErrorPolicy::ExactIdentity,
-        )
-        .map_err(|(error, _)| bounded_projection_error(error))
-    }
-
     /// Join retained rows without replacing their original producer indices.
     pub(super) fn with_indexed_source_collection_rows(
         &self,
