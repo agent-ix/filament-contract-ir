@@ -127,15 +127,7 @@ pub fn decimal_type(
     max_scale: u64,
     rounding: RoundingMode,
 ) -> Result<DecimalType, filament_exact::IllTyped> {
-    DecimalType::from_bounds(
-        lower,
-        upper,
-        min_scale,
-        max_scale,
-        rounding,
-        &bounds(),
-    )
-    .unwrap()
+    DecimalType::from_bounds(lower, upper, min_scale, max_scale, rounding, &bounds()).unwrap()
 }
 
 pub fn rational(numerator: Integer, denominator: Integer) -> Result<Rational, Stop> {

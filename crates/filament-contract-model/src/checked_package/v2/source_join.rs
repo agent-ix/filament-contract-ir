@@ -14,17 +14,17 @@
 use filament_exact::{Integer, Rational, SemanticStop, Stop, StorageLease};
 use ix_trace_rs::implements;
 
+use super::SelectedSourceEnumRow;
 use super::model_members::{DecimalBounds, IntegerBounds, RationalBounds};
 use super::native_join_storage::LeasedVec;
 use super::probabilistic_join::{
-    bound, bounded_not_member, members, target, text, Bounded, ExactParse, NotMember,
+    Bounded, ExactParse, NotMember, bound, bounded_not_member, members, target, text,
 };
 use super::source_object::{
-    is_source_declared_object_type, SelectedSourceObjectError, SelectedSourceObjectErrorCode,
-    SelectedSourceObjectMember, SelectedSourceObjectRow, SelectedSourceObjects,
+    SelectedSourceObjectError, SelectedSourceObjectErrorCode, SelectedSourceObjectMember,
+    SelectedSourceObjectRow, SelectedSourceObjects, is_source_declared_object_type,
 };
 use super::stage_storage::Path;
-use super::SelectedSourceEnumRow;
 use super::{
     BoundedDomainForm, CheckedNodeId, CheckedNodeKind, CheckedPackageV2, CheckedTerm, LiteralKind,
     ProbabilisticForm, ScalarTypeForm, ValueForm,
@@ -122,12 +122,7 @@ impl ExactParse for Parser<'_> {
         coefficient: &Integer,
         scale: u32,
     ) -> Result<bool, Stop> {
-        super::probabilistic_join::decimal_is_member(
-            kind,
-            coefficient,
-            scale,
-            self.bounds,
-        )
+        super::probabilistic_join::decimal_is_member(kind, coefficient, scale, self.bounds)
     }
 }
 

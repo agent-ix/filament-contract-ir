@@ -8,13 +8,13 @@
 //! Every request reserves live storage from the read's context, at
 //! `PackageRead(Graph, index)`, before it is made.
 
+use super::ReadContext;
 use super::checked_json::CheckedJson;
 use super::native_join_budget::{NativeJoinLocus, NativeJoinLocusSource, PackageReadStage};
 use super::read_charge::{self, Denied, ReadStorage, Site};
 use super::stage_storage::ScratchVec;
 use super::term_view::{NodeIdRead, TermNode};
-use super::ReadContext;
-use crate::checked_package::common::{node_pointer, ValidationFailure};
+use crate::checked_package::common::{ValidationFailure, node_pointer};
 use crate::checked_package::shared::CheckedNodeId;
 use crate::checked_package::shared::CheckedOperandEntry;
 use filament_exact::{Bounds, PhysicalStop, Stop, StorageBudget};
@@ -591,10 +591,7 @@ impl<'b> ReadContext<'b> {
         &mut self,
         text: &str,
     ) -> Result<Option<filament_exact::Integer>, ValidationFailure> {
-        match filament_exact::Integer::parse_canonical(
-            text,
-            &self.execution.bounds,
-        ) {
+        match filament_exact::Integer::parse_canonical(text, &self.execution.bounds) {
             Ok(value) => Ok(Some(value)),
             Err(filament_exact::Stop::Semantic(filament_exact::SemanticStop::IntegerSpelling)) => {
                 Ok(None)
@@ -634,23 +631,15 @@ impl<'b> ReadContext<'b> {
         numerator: &filament_exact::Integer,
         denominator: &filament_exact::Integer,
     ) -> Result<filament_exact::Rational, ValidationFailure> {
-        filament_exact::Rational::from_parts(
-            numerator,
-            denominator,
-            &self.execution.bounds,
-        )
-        .map_err(ValidationFailure::Stopped)
+        filament_exact::Rational::from_parts(numerator, denominator, &self.execution.bounds)
+            .map_err(ValidationFailure::Stopped)
     }
 
     fn integer_arithmetic(
         &self,
         operation: filament_exact::IntegerArithmetic<'_>,
     ) -> Result<filament_exact::Integer, ValidationFailure> {
-        match filament_exact::evaluate_integer_arithmetic(
-            operation,
-            None,
-            &self.execution.bounds,
-        ) {
+        match filament_exact::evaluate_integer_arithmetic(operation, None, &self.execution.bounds) {
             filament_exact::Outcome::Completed(value) => Ok(value),
             filament_exact::Outcome::Stopped(stop) => Err(ValidationFailure::Stopped(stop)),
         }
@@ -1552,8 +1541,8 @@ mod chain_walk_tests {
 
 #[cfg(test)]
 mod rank_tests {
-    use crate::checked_package::common::storage_probe::smallest_unstopped;
     use crate::checked_package::common::ValidationFailure;
+    use crate::checked_package::common::storage_probe::smallest_unstopped;
     use crate::checked_package::shared::node_order_tests::corpus;
     use crate::checked_package::shared::{CheckedNodeId, CheckedNodePathSegment as Segment};
     use crate::checked_package::v2::ReadContext;

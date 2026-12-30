@@ -14,8 +14,8 @@ use unicode_normalization::{is_nfc, is_nfd, is_nfkc, is_nfkd};
 
 use super::model_fields::RetainedModels;
 use super::model_members::{
-    member_name, DecimalBounds, DeclarationForm, DomainModel, FieldBearingTypeDecl, MemberType,
-    NativeTypeRef, OperationDecl, SelectedTypeRef, TypedSlot,
+    DecimalBounds, DeclarationForm, DomainModel, FieldBearingTypeDecl, MemberType, NativeTypeRef,
+    OperationDecl, SelectedTypeRef, TypedSlot, member_name,
 };
 use super::native_join_budget::PackageReadStage;
 use super::operation_effects::own_operation;
@@ -440,7 +440,7 @@ pub(super) trait ExactParse {
 
     /// `text` as an exact integer, `None` when it is not the canonical spelling.
     fn exact_integer(&mut self, text: &str)
-        -> Result<Option<filament_exact::Integer>, Self::Error>;
+    -> Result<Option<filament_exact::Integer>, Self::Error>;
 
     /// `text` as a canonical reduced rational: its numerator and denominator.
     fn canonical_rational(
@@ -574,10 +574,8 @@ pub(super) fn decimal_is_member(
     let effective = scale.max(kind.min_scale());
     let shift = u64::from(effective - scale);
     Ok(effective <= kind.max_scale()
-        && filament_exact::compare_shifted(coefficient, shift, kind.lower(), bounds)?
-            .is_ge()
-        && filament_exact::compare_shifted(coefficient, shift, kind.upper(), bounds)?
-            .is_le())
+        && filament_exact::compare_shifted(coefficient, shift, kind.lower(), bounds)?.is_ge()
+        && filament_exact::compare_shifted(coefficient, shift, kind.upper(), bounds)?.is_le())
 }
 
 impl ExactParse for ReadContext<'_> {
@@ -611,13 +609,8 @@ impl ExactParse for ReadContext<'_> {
         coefficient: &filament_exact::Integer,
         scale: u32,
     ) -> Result<bool, ValidationFailure> {
-        decimal_is_member(
-            kind,
-            coefficient,
-            scale,
-            &self.execution.bounds,
-        )
-        .map_err(ValidationFailure::Stopped)
+        decimal_is_member(kind, coefficient, scale, &self.execution.bounds)
+            .map_err(ValidationFailure::Stopped)
     }
 }
 

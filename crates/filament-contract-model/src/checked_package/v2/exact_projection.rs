@@ -3254,13 +3254,9 @@ pub(super) fn project_record_field_type_bounded_core(
                 &budget.bounds,
             )
             .map_err(ProjectionBudget::stopped)?;
-            return RationalDomain::construct(
-                numerator,
-                denominator,
-                &budget.bounds,
-            )
-            .map(ValueType::Rational)
-            .map_err(ProjectionBudget::stopped);
+            return RationalDomain::construct(numerator, denominator, &budget.bounds)
+                .map(ValueType::Rational)
+                .map_err(ProjectionBudget::stopped);
         }
         MemberType::TextBounds(bounds) => {
             let text =
@@ -3294,9 +3290,8 @@ pub(super) fn project_record_field_type_bounded_core(
                 &budget.bounds,
             )
             .map_err(ProjectionBudget::stopped)?;
-            let domain =
-                RationalDomain::construct(numerator, denominator, &budget.bounds)
-                    .map_err(ProjectionBudget::stopped)?;
+            let domain = RationalDomain::construct(numerator, denominator, &budget.bounds)
+                .map_err(ProjectionBudget::stopped)?;
             return ValueType::carried_quantity(
                 CarriedQuantityType::new(
                     UnitId::Declared(unit.clone()),
@@ -4450,12 +4445,8 @@ impl CheckedPackageV2 {
                 let dmax = endpoint(dmax, "denominator_max")?;
                 let numerator = exact_integer_interval(nmin, nmax, work)?;
                 let denominator = exact_integer_interval(dmin, dmax, work)?;
-                let domain = RationalDomain::construct(
-                    numerator,
-                    denominator,
-                    work.bounds(),
-                )
-                .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
+                let domain = RationalDomain::construct(numerator, denominator, work.bounds())
+                    .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
                 NumericDomain::Rational(domain)
             }
             BoundedDomainForm::DecimalRange => {
@@ -4482,12 +4473,10 @@ impl CheckedPackageV2 {
                 let rounding = RoundingMode::from_code(rounding).ok_or_else(|| unsupported!())?;
                 let minimum_scale = smin.parse::<u64>().map_err(|_| unsupported!())?;
                 let maximum_scale = smax.parse::<u64>().map_err(|_| unsupported!())?;
-                let coefficient_minimum =
-                    Integer::parse_canonical(cmin, work.bounds())
-                        .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
-                let coefficient_maximum =
-                    Integer::parse_canonical(cmax, work.bounds())
-                        .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
+                let coefficient_minimum = Integer::parse_canonical(cmin, work.bounds())
+                    .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
+                let coefficient_maximum = Integer::parse_canonical(cmax, work.bounds())
+                    .map_err(|stop| ExactTypeProjectionError::stopped(work, stop))?;
                 let decimal = DecimalType::from_bounds(
                     coefficient_minimum,
                     coefficient_maximum,
@@ -5188,7 +5177,7 @@ mod tests {
     use super::*;
     use crate::checked_package::v2::{CheckedPackageWireV2, RetainedModels};
     use ix_trace_rs::trace;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     #[test]
     fn bounded_map_rebuild_forwards_the_key_values_and_bound() {
