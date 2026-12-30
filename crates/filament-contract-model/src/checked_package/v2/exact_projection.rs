@@ -5406,7 +5406,7 @@ mod tests {
         json!({"package":"exact-test","path":[path],"ordinal":0})
     }
 
-    #[trace("FR-352-AC-21")]
+    #[trace("TC-473", "FR-352-AC-47")]
     #[test]
     fn bounded_projection_distinguishes_refusal_from_kernel_stop() {
         let package = fixture();
@@ -5751,7 +5751,7 @@ mod tests {
         }
     }
 
-    #[trace("TC-473", "FR-352-AC-47")]
+    #[trace("FR-352-AC-21")]
     #[test]
     fn missing_collection_element_precedes_an_extra_key_on_a_non_map_row() {
         let package = fixture();
