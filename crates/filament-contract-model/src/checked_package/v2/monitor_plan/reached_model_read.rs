@@ -1042,24 +1042,29 @@ pub(super) mod tests {
                 "the state sequence names an existing declared activation record"
             );
             let boolean = monitor_plan_fixtures::find(&wire, "boolean");
-            let append_map = |wire: &mut serde_json::Value, value: &serde_json::Value| {
-                let key_position = monitor_plan_fixtures::position(wire, &text);
+            let append_map = |wire: &mut serde_json::Value,
+                              key: &serde_json::Value,
+                              value: &serde_json::Value| {
+                let key_position = monitor_plan_fixtures::position(wire, key);
                 let value_position = monitor_plan_fixtures::position(wire, value);
                 let id = serde_json::json!({"package":wire["name"],
                     "path":["composite_type","map",{"node":key_position},{"node":value_position}],
                     "ordinal":0});
+                let mut dependencies = vec![key.clone(), value.clone()];
+                dependencies.dedup();
                 wire["semantic_graph"]["nodes"].as_array_mut().unwrap().push(serde_json::json!({
                     "schema_version":"filament.checked-semantic-graph/v2", "node_id":id,
                     "node_tag":"composite_type", "semantic_form":"map", "semantic_type":id,
-                    "dependencies":[text,value], "occurrences":[{"role":"type","ordinal":0}],
+                    "dependencies":dependencies, "occurrences":[{"role":"type","ordinal":0}],
                     "body":{"term":"aggregate","members":[
-                        {"term":"binding","name":"key","value":{"term":"reference","target":text}},
+                        {"term":"binding","name":"key","value":{"term":"reference","target":key}},
                         {"term":"binding","name":"value","value":{"term":"reference","target":value}}
                     ]}}));
                 id
             };
-            let map = append_map(&mut wire, &activation);
-            let _unrelated = append_map(&mut wire, &boolean);
+            let map = append_map(&mut wire, &text, &activation);
+            let _unrelated = append_map(&mut wire, &text, &boolean);
+            let same_key_value_map = append_map(&mut wire, &boolean, &boolean);
             let inputs = wire["semantic_graph"]["nodes"]
                 .as_array_mut()
                 .unwrap()
@@ -1074,6 +1079,17 @@ pub(super) mod tests {
                     monitor_plan_fixtures::reference(&map),
                 ));
             inputs["dependencies"].as_array_mut().unwrap().push(map);
+            inputs["body"]["members"]
+                .as_array_mut()
+                .unwrap()
+                .push(monitor_plan_fixtures::binding(
+                    "by_boolean",
+                    monitor_plan_fixtures::reference(&same_key_value_map),
+                ));
+            inputs["dependencies"]
+                .as_array_mut()
+                .unwrap()
+                .push(same_key_value_map);
         }
         if model_tick_unit {
             document["dimensions"][0]["name"] = serde_json::json!("Time");
@@ -2475,7 +2491,13 @@ pub(super) mod tests {
                         element_node: value.clone(),
                         value_type: crate::exact_fixture::map(
                             filament_exact::MapType::new(
-                                filament_exact::ValueType::String,
+                                if package.node_kind(key)
+                                    == Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean))
+                                {
+                                    ValueType::Boolean
+                                } else {
+                                    ValueType::String
+                                },
                                 ValueType::Integer,
                                 None,
                             )
@@ -2516,8 +2538,23 @@ pub(super) mod tests {
                 });
             row.value_type = if row.key_node.is_some() {
                 crate::exact_fixture::map(
-                    filament_exact::MapType::new(filament_exact::ValueType::String, value, None)
-                        .expect("a string map key is a leaf"),
+                    filament_exact::MapType::new(
+                        row.key_node
+                            .as_ref()
+                            .map(|key| {
+                                if package.node_kind(key)
+                                    == Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Boolean))
+                                {
+                                    ValueType::Boolean
+                                } else {
+                                    ValueType::String
+                                }
+                            })
+                            .expect("map key"),
+                        value,
+                        None,
+                    )
+                    .expect("a scalar map key is a leaf"),
                 )
             } else {
                 crate::exact_fixture::collection(CollectionType::new(
@@ -3827,7 +3864,19 @@ pub(super) mod tests {
                 .source_collection_rows()
                 .filter(|row| row.key_node.is_some())
                 .collect();
-            assert_eq!(maps, vec![row]);
+            assert!(maps.contains(&row));
+            assert_eq!(maps.len(), 2, "both reached map rows are retained");
+            let same_id_map = maps
+                .iter()
+                .find(|row| row.key_node.as_ref() == Some(&row.element_node))
+                .expect("the reached boolean map has the same key and value identity");
+            assert_eq!(
+                same_id_map.value_type.as_ref(),
+                &crate::exact_fixture::map(
+                    filament_exact::MapType::new(ValueType::Boolean, ValueType::Boolean, None)
+                        .expect("boolean map key is a leaf")
+                )
+            );
             let member = closure
                 .identities()
                 .source_record_rows()
@@ -3926,12 +3975,12 @@ pub(super) mod tests {
                 assert_eq!(error.at.as_deref(), Some(&row));
             }
             let mut rows = Rows::new(&package);
-            let row = rows.reached_map().structural_node.clone();
             let map = rows
                 .collections
                 .iter_mut()
-                .find(|item| item.structural_node == row)
-                .unwrap();
+                .find(|row| row.key_node.as_ref() == Some(&row.element_node))
+                .expect("reached same-ID map row");
+            let row = map.structural_node.clone();
             map.value_type = ValueType::Boolean.into();
             let error = plan
                 .project_selected_type_closure_bounded(
@@ -3939,7 +3988,7 @@ pub(super) mod tests {
                     &crate::exact_fixture::bounds(),
                     &crate::exact_fixture::storage(),
                 )
-                .expect_err("a correct key edge with a non-map value keeps the Exact mismatch");
+                .expect_err("same-ID key/value with a non-map value keeps the Exact mismatch");
             let SelectedMonitorTypeClosureBoundedError::Refused(error) = error else {
                 panic!("non-map selected value must refuse")
             };
