@@ -5235,30 +5235,30 @@ type, the inner type of the first operand, or, for a `set`, `bag` or
 `sequence` included, expects none. The reader walks that type through aliases
 and bounded domains, the fields of a `record`, the positions of a `tuple` and
 the inner type of an `option`, `sequence`, `set`, `bag` or `ordered_set`, and
-counts its `text` leaves. A type with none expects none, so an empty `leaves`
-is admitted; fewer supplied leaves than derived leaves (the text leaves and,
-for a type that reaches itself, its recursion leaves) refuse as
+counts its text, IEEE and recursion leaves. A type with no derived leaves
+admits an empty `leaves` list. Fewer supplied leaves than derived leaves refuse as
 `operation-law-missing` at `operation.leaves`.
 
-The leaves supplied must be exactly the derived ones: the text leaves and the
-recursion leaves described under Recursive compared types. The rules in this
-and the next paragraph are about text leaves. The expected path of a
-text leaf is its `field:<name>`, `position:<n>` and `inner` segments from the
-compared type, and each text leaf carries exactly one law, of role `text_profile`
-and a definition the operation catalog lists for that role. More supplied
-text leaves than text leaves derived, a leaf at another path or out of declaration order,
-and a leaf whose laws are not that one law each refuse as `invalid_package`
+The supplied leaves must match the derived leaves in order. A scalar leaf's
+path follows the `field:<name>`, `member:<Name>`, `position:<n>` and `inner`
+segments from the compared type. Each text leaf carries exactly one
+`text_profile` law and each Float32 or Float64 leaf carries exactly one
+`ieee_profile` law, with a definition listed for that role in the operation
+catalog. An extra leaf, a leaf at another path or out of declaration order,
+and a scalar leaf whose laws differ from the derived role refuse as `invalid_package`
 with cause `operation-law-mismatch`, at the first extra leaf, or at the `path`
-or `laws` of the first leaf that differs. A leaf whose law the lock does not
+or `laws` of the first leaf that differs. For `structural.eq` and `structural.ne`
+on a union selected through a model, the reader reports this mismatch at the
+application node. A leaf whose law the lock does not
 select then refuses `operation-law-unselected` at that law's `definition`. An
 entry that names no leaf source takes no leaves, and a supplied one refuses
 `operation-law-mismatch` at `operation.leaves/0`. The expected paths are
 derived one at a time, never listed ahead, and only after the leaf count is
-settled; the number of text leaves is memoised per type node, where a node's
+settled. The number of leaves is memoised per type node, where a node's
 entry applies (Recursive compared types states where, for a type that reaches
 itself). For a type none of whose nodes reaches an open composite, deriving them
 costs the supplied leaves times the nesting depth times the width of a node's
-fields, since a sibling holding no text is entered and skipped; for a type that
+fields, since a sibling deriving no leaves is entered and skipped. For a type that
 reaches itself the visit limit alone bounds the cost. Each visit is
 counted against the read's visit limit. The component search that decides where
 a memoised count applies counts one visit per reachable type node, against the
@@ -5309,11 +5309,13 @@ operation check. Each of these is permitted by the flat body grammar as a
 record field value; a well-formed package carrying one reaches this check after
 its identity members have been re-derived.
 
-Once the shape and laws hold, each leaf's `mode` must be of kind `text_profile`
+Once the shape and laws hold, each text leaf's `mode` must be of kind `text_profile`
 with a value the catalog lists, else `operation-mode-mismatch` at the leaf's
 `mode` (absent), `mode/kind` or `mode/value`; a listed value other than the
 profile the leaf's type pins refuses `operation-mode-type-mismatch` at
-`mode/value`. An entry whose result is not a `set`, `bag` or `ordered_set`
+`mode/value`. An IEEE leaf requires one catalogued `ieee_profile` law selected
+by the lock and a null `mode`. A supplied mode on an IEEE leaf refuses
+`operation-mode-mismatch` at the leaf's `mode`. An entry whose result is not a `set`, `bag` or `ordered_set`
 expects no leaves under `result_inner`, so a supplied leaf refuses as the
 extra leaf it is.
 
@@ -5329,15 +5331,15 @@ composites**: the `record` and `tuple` nodes it is inside, after resolving
 aliases and bounded domains, between entering one's fields or positions and
 leaving them. An edge (a `field`, a `position` or an `inner`) whose target is
 an open composite is a **reentry**. The
-derivation does not follow a reentry: it contributes no text leaf, only the
+derivation does not follow a reentry: it contributes no scalar leaf, only the
 recursion leaf below where text is reachable. Every
-other path is walked and counted as before, so each distinct path to a text
+other path is walked and counted as before, so each distinct path to a scalar
 leaf is one expected leaf; a record or tuple that two sibling fields both name
 is not a cycle, and its leaves are derived under each path. The open set holds
 the composites on the current path only, not every composite visited. A
-composite from which no `text` type is reachable expects nothing, not even a
-recursion leaf, so an equality over a recursive record with no text field
-admits with `leaves` empty.
+composite reentry from which no `text` type is reachable expects no recursion
+leaf. A recursive type that reaches IEEE but no text still lists IEEE leaves
+at the derived finite paths.
 
 A composite's text-leaf count depends on which composites are open where it is
 entered, so a node's memoised count applies at a use only when no record or
@@ -5383,14 +5385,16 @@ derivation expects one **recursion leaf**, `{path: p + "recursion:d", laws: [],
 mode: null}`, where `p` is the path of the reentry edge and `d` is the decimal
 count of segments the path held when the reentered composite was entered (FSL
 FR-093, Text leaves, rule 3). A reentry into a composite that reaches no `text`
-type expects none and admits none. The leaves derived are the text leaves and
-these recursion leaves, in the order the walk reaches them, a recursion leaf at
+type expects none and admits none. The leaves derived are the text, IEEE and
+recursion leaves, in the order the walk reaches them, a recursion leaf at
 the position of its reentry. A supplied entry whose last path segment is
-`recursion:` followed by a decimal is a recursion leaf; every other entry is a
-text leaf. A recursion leaf is required, and the complete `operation.leaves` value is validated independently of the retained structural id. A list written without a required recursion leaf, or with one where none is derived, is refused as below.
+`recursion:` followed by a decimal is a recursion leaf. The complete
+`operation.leaves` value is validated independently of the retained structural
+id. A list written without a required recursion leaf, or with one where none
+is derived, is refused as below.
 
 The checks run in this order. The supplied leaves are counted against the
-derived ones, text and recursion: fewer refuses `operation-law-missing` at
+derived ones: fewer refuses `operation-law-missing` at
 `operation.leaves`, the same refusal a missing text leaf gets, since a missing
 recursion leaf is a derived leaf the list lacks (so `Node` with its text leaf
 alone, or with the recursion leaf alone, refuses it). One pass over the supplied
@@ -5422,7 +5426,7 @@ to. The memoised count applies where the paragraph above says. No depth
 limit applies to the cycle itself, since each composite is open at most once
 at a time and a path is no longer than the composites it passes.
 
-This reader does not match the reference reader in four respects, which
+This reader does not match the reference reader in the following respects, which
 remain open. The FSpec reference reader finds a compared type undecidable
 when its walk reaches any node a second time, and refuses it
 `operator-ineligible`, and FR-322 is silent on cycles (FSpec STD-129 asks for
@@ -5434,8 +5438,7 @@ has not adopted it (STD-129 asks whether it is) and FSpec's published leaf
 segment schema rejects the `recursion:<d>` segment. This reader requires it
 where text is reachable along a cycle, as FSL FR-093's Text leaves rule 3 writes
 it, so every package FSL's lowering writes admits; that requirement is a stated
-deviation from FSpec's schema, held until that ruling. A `float32` or `float64` leaf counts as no text leaf, where the
-reference reader finds the type undecidable. A compared type this reader cannot
+deviation from FSpec's schema, held until that ruling. A compared type this reader cannot
 resolve from the first operand (an operand it does not type, such as an untyped
 literal or an aggregate), and a
 `set`, `bag` or `ordered_set` result whose inner type does not resolve, are not
@@ -5470,17 +5473,11 @@ non-set-like result, including a `sequence`, has an empty expected list; a
 supplied leaf refuses `operation-law-mismatch` at its first extra entry.
 The compared type's own node and member walk, text-profile pin, law and mode
 rules above remain in force; this selection rule does not relax their visit
-counts or refusal order. Leaf-list construction is separate from type
-eligibility: a `structural.eq`, `structural.ne` or `collection.contains`
-compared type that contains Float32 or Float64 at any depth refuses
-`ill_typed`/`operator-ineligible` at `operation.leaves`, even though the IEEE
-node contributes no text leaf. A `result_inner` operation yielding a
-`set`, `bag` or `ordered_set` whose element type contains IEEE is likewise
-ineligible under FSpec FR-144's collection-type rule; it does not admit by
-having zero text leaves. A valid `sequence` of IEEE values yielded by a
-`result_inner` operation still expects no leaves. FSL FR-093's rule that a
-float contributes no *text* leaf is consistent with its separate upstream
-equality and collection-type admission checks.
+counts or refusal order. The selected type contributes one IEEE leaf for each
+derived `float32` or `float64` path under FSpec FR-322-AC-112. This applies to
+`operand:0`, `inner:0`, and the selected elements of set-like `result_inner`
+types. A `sequence` result for `result_inner` still expects an empty leaf list.
+Earlier type eligibility, operand, and graph checks apply independently.
 
 ### Frame bodies
 
@@ -7417,7 +7414,7 @@ are unchanged.
 | FR-038-AC-104 | Under a clause whose `temporal_profile` law names `filament.temporal.event-position.false-extension/v1`, `filament.temporal.fixed-sample.false-extension/v1` or `filament.temporal.timestamped-event.finite-window/v1`, every interval operator of its formula tree with a closed interval admits, and one with a `null` interval or `{lower, upper: null}` refuses `invalid_package`/`operation-member-mismatch` at that operator’s application, except that the event-position profile admits the standard null-interval member on the root `always` of a capture-free `origin` clause over a record parameter with a validated event-position occurrence binding and a direct `holds` operand; a non-empty fairness argument refuses `operation-member-mismatch` at the clause's application and an empty one admits; under `filament.temporal.infinite-trace/v1` the same `null` interval, `{lower, upper: null}` and a non-empty fairness argument admit; under `filament.temporal.timed/v1` a `null` interval admits and `{lower, upper: null}` and an integer-form closed `{lower, upper}` each refuse `operation-member-mismatch` at that operator's application (merged FSpec FR-370-AC-3: a timed interval is the timed form; under `timed/v1` only `null` and the timed form are admitted, confirmed by the FSL ruling relayed 2026-10-03), and a non-empty fairness argument admits under it as under infinite-trace (only the three bounded profiles refuse one, as above; merged FSpec FR-370-AC-4); the timed form itself, `{lower, upper, lower_end, upper_end}`, is FR-038-AC-119 through FR-038-AC-122's (merged FR-370-AC-8), and this criterion's fit rows are unchanged by it; and the profile fit reads only the formula nodes reachable from that clause. | Test (TC-048) |
 | FR-038-AC-108 | Each of the five members of FSpec FR-250's Values table admits as a clause's `temporal_profile` law (the lock's `temporal_profile` row naming it). A clause whose `temporal_profile` law `definition` is not one of the five refuses `unknown_profile` at `/semantic_graph/nodes/{n}/body/operation/laws/0/definition`, ahead of the same clause's `over` defect and of any defect of a later-structural-id clause, and is not read as bounded (a `null` interval under it refuses `unknown_profile` and not `operation-member-mismatch`). The cause, merged FSpec FR-370 "Profile check" and FR-370-AC-10, is decided from the package alone: `wrong-selection-role` when the same `{authority, identity}` is a row of the package's own `lock.profile_selections` (or the `lock.edition` row) under a `role` other than `temporal_profile`, `unsupported-selection` otherwise. A known profile is matched by identity label alone, `authority` taking no part: a law naming a FR-250 member's identity under a different `authority` is a known profile and refuses `operation-law-unselected` at AC-57's join, not `unknown_profile`. So `filament.fixture.temporal-profile/v1` selected nowhere else, an empty identity and a differently spelled `filament.temporal.infinite-trace/v1` refuse `unsupported-selection`; `filament.package.composed/v1` named by the law and selected in the lock as a `profile_selections` row of role `binding_contract` refuses `wrong-selection-role`, and so does `filament.protocol.complete/v1` selected as a `protocol_profile` row; and the same two identities named by the law with no such row in the lock refuse `unsupported-selection`. A clause whose `laws` is not exactly one law of role `temporal_profile` (none, or two) skips the profile check and its profile fit, and its law defect refuses at the operation step (`operation-law-missing`, `operation-law-mismatch`; merged FSpec FR-370 "Profile check"). The refusal is the reader's `CheckedPackageRefusalCode::UnknownProfile` with the causes `unsupported-selection` and `wrong-selection-role` in `CheckedPackageRefusalCause`, a code and two causes the code change adds. | Test (TC-048) |
 | FR-038-AC-105 | The temporal and case operands are checked at the operation step, after the temporal step: `filament.op.temporal.holds` over a `reference` to a `temporal`/`formula` node, and over a Boolean-family `reference`, admits only the latter, the former refusing `ill_typed`/`operator-ineligible` at the argument; `filament.op.temporal.until` with one argument, `filament.op.temporal.not` with two, `filament.op.temporal.true` with one, and `filament.op.temporal.and` over a Boolean-family `reference` each refuse `ill_typed`/`operator-ineligible` at `arguments` or at the argument; and `filament.op.temporal.not` over a `reference` to a `temporal`/`formula` node admits. | Test (TC-048) |
-| FR-038-AC-106 | `filament.op.structural.eq` over two values of the `Shape` union admits, and over a `Shape` value and a value of another union refuses `ill_typed`/`operator-ineligible` at `arguments/1` by its `same_type` constraint (FSpec FR-440-AC-6); over a union whose payload types reach no `text` type, `leaves` empty admits; and over `union Label { Named(Text[0, 8; nfc]), Tagged(Integer, Text[0, 8; nfc]), Empty }`, a comparison admits with exactly the leaves `["member:Named", "position:0"]` and `["member:Tagged", "position:1"]` in member declaration order, and, following FR-038-AC-70's convention, a list holding only the `Named` leaf, and a list holding only the `Tagged` leaf, each refuse `invalid_package`/`operation-law-missing` at `operation.leaves`, while the list of both leaves followed by the `Named` leaf again, and the list of both followed by a leaf `["member:Empty"]`, each refuse `invalid_package`/`operation-law-mismatch` at `operation.leaves/2` (the `member:<Ident>` segment is merged FSpec FR-322-AC-45); and over the recursive unions `union IntList { Cons(Integer, IntList), Nil }` and `union TextList { Cons(Text[0, 8; nfc], TextList), Nil }`, `structural.eq` admits (a cycle through a union is never refused `ill_typed`/`operator-ineligible`, merged FSpec FR-322-AC-46 and FR-440-AC-8): over `IntList`, which reaches no `text`, with `leaves` empty; over `TextList` with exactly the leaves `["member:Cons", "position:0"]` and the recursion leaf `["member:Cons", "position:1", "recursion:0"]` (`d` is 0, the segments the path held when `TextList` was entered, as for a record's `recursion:<d>`), a list lacking the recursion leaf refusing `operation-law-missing` at `operation.leaves`, one whose recursion leaf reads `recursion:1` refusing `operation-law-mismatch` at that leaf's `path`, and a recursion leaf at a reentry of `IntList` refusing `operation-law-mismatch` at its `path`. | Test (TC-048) |
+| FR-038-AC-106 | `filament.op.structural.eq` over two values of the `Shape` union admits, and over a `Shape` value and a value of another union refuses `ill_typed`/`operator-ineligible` at `arguments/1` by its `same_type` constraint (FSpec FR-440-AC-6); over a union whose payload types reach neither `text` nor IEEE types, `leaves` empty admits; and over `union Label { Named(Text[0, 8; nfc]), Tagged(Integer, Text[0, 8; nfc]), Empty }`, a comparison admits with exactly the leaves `["member:Named", "position:0"]` and `["member:Tagged", "position:1"]` in member declaration order, and, following FR-038-AC-70's convention, a list holding only the `Named` leaf, and a list holding only the `Tagged` leaf, each refuse `invalid_package`/`operation-law-missing` at `operation.leaves`, while the list of both leaves followed by the `Named` leaf again, and the list of both followed by a leaf `["member:Empty"]`, each refuse `invalid_package`/`operation-law-mismatch` at `operation.leaves/2` (the `member:<Ident>` segment is merged FSpec FR-322-AC-45); and over the recursive unions `union IntList { Cons(Integer, IntList), Nil }` and `union TextList { Cons(Text[0, 8; nfc], TextList), Nil }`, `structural.eq` admits (a cycle through a union is never refused `ill_typed`/`operator-ineligible`, merged FSpec FR-322-AC-46 and FR-440-AC-8): over `IntList`, which reaches no `text`, with `leaves` empty; over `TextList` with exactly the leaves `["member:Cons", "position:0"]` and the recursion leaf `["member:Cons", "position:1", "recursion:0"]` (`d` is 0, the segments the path held when `TextList` was entered, as for a record's `recursion:<d>`), a list lacking the recursion leaf refusing `operation-law-missing` at `operation.leaves`, one whose recursion leaf reads `recursion:1` refusing `operation-law-mismatch` at that leaf's `path`, and a recursion leaf at a reentry of `IntList` refusing `operation-law-mismatch` at its `path`. | Test (TC-048) |
 | FR-038-AC-107 | PLANNED/UNRUN (IR-1141). make conformance-qspec reads every FSpec positive V2 fixture directly from FILAMENT_SPECIFICATION_DIR and requires each to admit through the production reader with its published name, structural graph ids and complete bodies. The target fails if the checkout or fixture is absent; no FSpec artifact is copied into IR. Self-built clause, temporal and case controls independently check the same admitted body features. | Test (TC-048) |
 | FR-038-AC-109 | A selected model document holding at `/package/ratio` the number `0.1000000000000000000001`, `9007199254740993.5`, `-0.1000000000000000000001`, `4.9e-324` or `1e-400` refuses `noncanonical_wire` at `/semantic_graph/nodes/<i>/owner/identity` with `document_pointer` equal to `/package/ratio` and cause `inexact-number` (filament-specification:FR-272); the same document holding `0.1`, `0.5`, `1.5`, `-0.25`, `5e-324`, `2.5e-10`, `1.0`, `-0` or `1e2` at that pointer (`1.0`, `-0` and `1e2` are spelled other than the text `filament-canonical` writes, `1`, `0` and `100`, and each is admitted because the value is the same), each a number whose exact decimal value equals that of its double's shortest round-trip text, is not refused for it ; the text that decides is the one `filament-canonical` writes for the number, which where two shortest texts are equally close to the double is the one with the even last digit, so a document holding `1125899906842624.2`, `1500000000000000.2` or `2.9802322387695312e-8` at that pointer (each the even-digit text of a tie) is not refused and one holding `1125899906842624.3`, `1500000000000000.3` or `2.9802322387695313e-8` refuses `inexact-number`, and the two texts are compared by their digits and scale, never as doubles; two documents that differ only in `0.1` and `0.1000000000000000000001` at that pointer are not both admitted, the second refusing as above even if binary floating-point parsing would collapse their values; the decision is made on the number's text read by `filament-canonical`, through no `serde_json` value, so it is the same whatever features other crates in the build turn on. | Test (TC-048) |
 | FR-038-AC-110 | The cause of each refusal FR-038-AC-93 names is `inexact-integer`, with the `document_pointer` AC-93 gives, for `9007199254740993`, `-9007199254740993`, `9.007199254740993e15`, `1e20`, `18446744073709551617`, `9007199254740993.0`, `1e400` and `-1e400`, and for an integer value type whose upper bound is `9007199254740993`; `9007199254740993.0` is `inexact-integer` and never `inexact-number` although its text also differs from its double's shortest round-trip text, and `1e400` and `-1e400` refuse `noncanonical_wire` at that `owner/identity` with the `document_pointer` of the number; `9007199254740992`, `-9007199254740992` and `9.007199254740992e15` are unchanged and admitted, while `9007199254740992.5` (whose nearest double is `9007199254740992`) refuses `inexact-number`; a document holding an inexact number at `/b` and then a whole number past 2^53 at `/a/0` names `/b` with `inexact-number`, the first in document order, and the reverse order names the whole number with `inexact-integer`, except that a number with no finite double is named when the reader reaches it, and so can be named ahead of an earlier inexact number; when faults coexist the first fault `filament_canonical::read` returns decides (FSL FR-056), so `{"b":0.1000000000000000000001,"a":[1e400]}` and `{"b":9007199254740993,"a":[1e400]}` each refuse `noncanonical_wire`/`inexact-integer` with `document_pointer` `/a/0`, `{"a":1,"a":2,"n":1e400}` names `/n`, `{"n":1e400,"a":1,"a":2}` names `/n` and `[1e400` names `/0`, while `[1e400,"<0xFF>"]` (invalid UTF-8, which the read checks over the whole input first) refuses with no `document_pointer`, and, as this reader's reading, `[{"a":1,"a":2},1e400]`, `{"a":1,"a":2,"n":1e-400}` and `[1e400,"<0xFF>"]` refuse `malformed_wire`/`malformed-json` at that `owner/identity` because a reader fault other than an out-of-range number comes first; `1e-400` and `-1e-400` refuse `inexact-number`. | Test (TC-048) |
@@ -7532,7 +7529,7 @@ are unchanged.
 | FR-038-AC-228 | PLANNED/UNRUN (IR-491). Through `CheckedPackageV2::read`, otherwise valid `structural.eq` and `structural.ne` packages whose first operand is, separately, a reference to a structural value, a reference directly to its type node, a reference to an expression node with an application at its body root whose `result_type` equals that node's `semantic_type`, or an option-typed `none` literal, each derive the leaves of the selected declared type. An all-integer record admits with `leaves: []`, and a record with one pinned text field admits with exactly that field's selected-law and mode leaf, while removing the required leaf refuses `invalid_package`/`operation-law-missing` at `operation.leaves`. Replacing the first operand's reference with an inline `application` refuses `malformed_wire` at `arguments/0` before leaf checking. Each package's operand and result identities are independently re-derived; changing a declared type does not silently retain the original comparison. | Test (TC-048) |
 | FR-038-AC-229 | PLANNED/UNRUN (IR-491). For `structural.eq`, `structural.ne` and `collection.contains`, a first operand replaced with a `binding`, `aggregate`, `frame` or `abstraction_relation` never admits by skipping type resolution: after any earlier applicable grammar/reference check, it refuses `ill_typed`/`operator-ineligible` at `arguments/0` if it reaches the operand-family check. A `dependency_reference` in that position is refused by the earlier dependency-reference placement check. Separately, a first operand whose family fits but whose required compared or `inner:0` type names no node is refused by join stage 4 (FR-038-AC-582) as `invalid_semantic_graph` with no cause at the `dependencies` entry that names it, with `leaves` empty or nonempty, before this check runs; every type node that is present resolves through its `semantic_type`, so no public-read package reaches an unresolved type at `operation.leaves` and the former `ill_typed`/`operator-ineligible` refusal there has no test (stated reason: stage 4 makes the branch unreachable, not weakened); reaching the visit limit during structural resolution remains `incomplete`/`work`. | Test (TC-048) |
 | FR-038-AC-230 | PLANNED/UNRUN (IR-491). For every catalogued `result_inner` identity (`collection.set`, `.bag`, `.ordered_set`, `.map`, `.flat_map`, `.flatten`, `.convert`), a result of `set`, `bag` or `ordered_set` over pinned text admits exactly the selected element-type leaf at the empty path and refuses an omitted one as `operation-law-missing` at `operation.leaves`; where the catalogued result form permits a valid `sequence` result over that text, it admits with `leaves: []` and refuses one supplied leaf as `operation-law-mismatch` at `operation.leaves/0`. A set-like result whose required element type names no node is refused by join stage 4 (FR-038-AC-582) as `invalid_semantic_graph` with no cause at the `dependencies` entry that names it, rather than admitting either leaf list (the former `ill_typed`/`operator-ineligible` refusal at `operation.leaves` is unreachable for the same reason as FR-038-AC-229); reaching the visit limit during structural resolution remains typed Work. Each positive control admits through the public reader with current catalog and lock selections. | Test (TC-048) |
-| FR-038-AC-231 | PLANNED/UNRUN (IR-491). An otherwise valid `structural.eq` or `structural.ne` over a record, tuple, option or sequence whose selected compared type reaches Float32 or Float64 at any depth, and `collection.contains` over a sequence whose element type does, each refuse `ill_typed`/`operator-ineligible` at `operation.leaves` with `leaves: []` and with a supplied text leaf; changing only that nested IEEE type to an integer type and re-deriving identities admits with its exact empty leaf list. A valid `collection.flatten` result of `sequence<Float32>` or `sequence<Float64>` admits with no leaves because `result_inner` selects no compared type for a sequence result. A `set`, `bag` or `ordered_set` of an IEEE-bearing element is not a positive control: its element type is ineligible under FSpec FR-144. Each adverse comparison is first independently shown to pass strict wire, graph and identity admission without the comparison, so an earlier malformed package cannot satisfy the refusal. | Test (TC-048) |
+| FR-038-AC-231 | An otherwise valid `structural.eq` or `structural.ne` over a compared type containing Float32 or Float64 admits with its complete ordered IEEE leaf list, as do operation applications whose `inner:0` or set-like `result_inner` selects an IEEE element type. A leaf carries the catalogued and selected `ieee_profile` law and null mode. Removing a required leaf refuses `invalid_package`/`operation-law-missing` at `operation.leaves`. A wrong path, role, or definition refuses `operation-law-mismatch` at that leaf's member. For `structural.eq` or `structural.ne` on a union selected through a model, the same mismatch points to the application node. A catalogued law absent from the lock refuses `operation-law-unselected` at its definition, and a non-null mode refuses `operation-mode-mismatch` at its mode. A sequence result for `result_inner` admits with no leaves. Earlier wire, graph, and operand refusals and the text-only criterion for recursion leaves still apply. | Test (TC-048; FSpec FR-322-AC-112) |
 | FR-038-AC-232 | Implemented (IR-1003). A fresh FSL FR-093 checked and emitted `record Point { x: Int[0,9]; }` value `Point { x: 3 }` is admitted by the public V2 reader; its `record_value` binding references a `numeric.narrow` conversion whose sole argument references the canonical Integer literal `3`, and whose member declaration, result type and semantic type name the same `Int[0,9]` range. In an admitted structural.eq or structural.ne over that value, `composite_application_operands` returns the original record GraphChild and semantic type with Literal domain and no introduced positions. At the private post-admission seam, an equivalent graph with canonical integer literal and range endpoints beyond i128 has the same result; no copied or narrowed value is returned. | Test (TC-048) |
 | FR-038-AC-233 | Implemented (IR-1003). In crate-internal admitted-then-mutated controls, altering only the narrow node's operator, laws, leaves, mode, member kind/declaration, result type, semantic type or argument count/term; the range's presence, Integer base, endpoint binding/literal shape, endpoint literal type, endpoint grammar/order; or the operand literal's value kind, declared/semantic type or canonical spelling returns `MalformedDomain` with the enclosing ordinal and first valid type locus specified above. For both positive and negative ranges beyond i128, a canonical literal one below min or one above max returns `MalformedDomain` at the actual range node, with no rounded, clamped or partial Literal result; min and max themselves succeed. The negative controls use explicitly authored signed decimal strings on both sides of each bound, so a positive-only or lexicographic comparator fails. | Test (TC-048) |
 | FR-038-AC-234 | Implemented (IR-1003). A narrow whose argument reaches a parameter, another application including a second narrow, or a value cycle returns `UnsupportedOperand`/`NonliteralGraphValue` at the first offending node with the enclosing ordinal; an unrelated application remains refused. A direct parameter operand retains its Parameter projection. Existing closed tuple, Option, collection and enum-value descendants remain accepted by their value-form paths, and a narrow integer field inside a supported composite receives only the stated narrow exception. Reader admission and first-refusal outcomes for the unchanged packages are identical before and after the accessor change. | Test (TC-048) |

@@ -7904,16 +7904,32 @@ fn text_profile_pin(
 }
 
 /// The outcome of comparing the supplied leaves with the derived ones: the
-/// `text_profile` each text leaf's type pins (`None` for a recursion leaf),
-/// or the fault.
+/// `text_profile` each text leaf's type pins (`None` for IEEE and recursion
+/// leaves), or the fault.
 type LeafShape = Result<Vec<Option<Box<str>>>, LeafFault>;
+
+#[derive(Clone, Copy)]
+struct LeafLaws<'a> {
+    text: &'a [CheckedArtifactRef],
+    ieee: &'a [CheckedArtifactRef],
+}
+
+fn scalar_leaf_role(kind: CheckedNodeKind) -> Option<LawRole> {
+    match kind {
+        CheckedNodeKind::ScalarType(ScalarTypeForm::Text) => Some(LawRole::TextProfile),
+        CheckedNodeKind::ScalarType(ScalarTypeForm::Float32 | ScalarTypeForm::Float64) => {
+            Some(LawRole::IeeeProfile)
+        }
+        _ => None,
+    }
+}
 
 /// Where the supplied leaves depart from the derived ones.
 enum LeafFault {
     /// Fewer leaves supplied than derived: `operation-law-missing` at
     /// `operation.leaves`.
     Missing,
-    /// A text leaf with no place left, at `operation.leaves/<i>`.
+    /// A leaf with no place left, at `operation.leaves/<i>`.
     Unplaced(usize),
     /// Entry `i` is not the leaf derived for its place, or carries the wrong
     /// laws: `operation-law-mismatch` at its `path` or `laws`.
@@ -8119,9 +8135,6 @@ struct LeafWalk<'g, 'm, 'b> {
     component_of: SortedTable<usize, usize>,
     /// Whether a `text` type is reachable from each component.
     component_text: ScratchVec<bool>,
-    /// Whether an IEEE type is reachable from each component. A compared
-    /// type reaching one is ineligible even though it has no text leaf.
-    component_ieee: ScratchVec<bool>,
     open: OpenComposites,
     /// The open-composite count at each held visit of an option or
     /// collection, dropped when the walk leaves the node.
@@ -8158,7 +8171,6 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
             expanded: SortedTable::new(),
             component_of: SortedTable::new(),
             component_text: ScratchVec::default(),
-            component_ieee: ScratchVec::default(),
             open: OpenComposites::default(),
             noted: SortedTable::new(),
             stack: ScratchVec::default(),
@@ -8454,33 +8466,18 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
             }
         }
         let mut text = false;
-        let mut ieee = false;
         for member in &closed {
             let kind = self.kinds.get(*member).copied();
             text |= kind == Some(CheckedNodeKind::ScalarType(ScalarTypeForm::Text));
-            ieee |= matches!(
-                kind,
-                Some(CheckedNodeKind::ScalarType(
-                    ScalarTypeForm::Float32 | ScalarTypeForm::Float64
-                ))
-            );
             for child in &self.expansion(*member)?.children {
                 let other = self.component(child.position)?;
                 if other != component {
                     text |= self.reaches_text(other)?;
-                    ieee |= self
-                        .component_ieee
-                        .get(other)
-                        .copied()
-                        .ok_or(LeafWalkEnd::Unresolved)?;
                 }
             }
         }
         self.cx
             .push(&mut self.component_text, text)
-            .map_err(LeafWalkEnd::Work)?;
-        self.cx
-            .push(&mut self.component_ieee, ieee)
             .map_err(LeafWalkEnd::Work)?;
         Ok(())
     }
@@ -8499,8 +8496,10 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
         // A text leaf whose type chain pins no profile cannot be decided
         // (FSpec FR-322: the type is ineligible). The pin lives in a wrapper
         // above the shared `text` scalar, so it is read at every visit.
-        if edge.kind == CheckedNodeKind::ScalarType(ScalarTypeForm::Text) {
-            text_profile_pin(&edge.target, self)?.ok_or(LeafWalkEnd::Unresolved)?;
+        if let Some(role) = scalar_leaf_role(edge.kind) {
+            if role == LawRole::TextProfile {
+                text_profile_pin(&edge.target, self)?.ok_or(LeafWalkEnd::Unresolved)?;
+            }
             return Ok(LeafEntry::Count(1));
         }
         let component = self.component(edge.position)?;
@@ -8589,19 +8588,10 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
         Ok(())
     }
 
-    /// The number of leaves the compared type derives: its text leaves and
-    /// its recursion leaves.
+    /// The number of text, IEEE and recursion leaves the compared type derives.
     fn count(&mut self, root: &CheckedNodeId) -> Result<usize, LeafWalkEnd> {
         let root = self.root_edge(root)?;
         self.analyse(&root)?;
-        if self
-            .component_ieee
-            .get(self.component(root.position)?)
-            .copied()
-            .ok_or(LeafWalkEnd::Unresolved)?
-        {
-            return Err(LeafWalkEnd::Unresolved);
-        }
         let mut finished = match self.enter(&root)? {
             LeafEntry::Count(count) => Some(count),
             LeafEntry::Pushed => None,
@@ -8645,13 +8635,13 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
         &mut self,
         root: &CheckedNodeId,
         supplied: &[OperationLeafWire],
-        text_laws: &[CheckedArtifactRef],
+        laws: LeafLaws<'_>,
     ) -> Result<LeafShape, LeafWalkEnd> {
         let root = self.root_edge(root)?;
         let mut pins: ScratchVec<Option<Box<str>>> = ScratchVec::default();
         let mut path: ScratchVec<Box<str>> = ScratchVec::default();
         self.open = OpenComposites::default();
-        let mut visited = self.visit(&root, &path, supplied, text_laws, &mut pins)?;
+        let mut visited = self.visit(&root, &path, supplied, laws, &mut pins)?;
         'walk: loop {
             match visited {
                 Visited::Fault(fault) => return Ok(Err(fault)),
@@ -8677,7 +8667,7 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
                     for segment in &child.segments {
                         path.push(self.cx.boxed_str(segment).map_err(LeafWalkEnd::Work)?);
                     }
-                    break self.visit(child, &path, supplied, text_laws, &mut pins)?;
+                    break self.visit(child, &path, supplied, laws, &mut pins)?;
                 }
                 if let Some(frame) = self.stack.pop() {
                     if frame.expansion.anchor == Anchor::Composite {
@@ -8697,7 +8687,7 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
     }
 
     /// One edge of the derivation, entered with `path` ending in its segment:
-    /// a text leaf or a reentry that derives a recursion leaf is compared
+    /// a scalar leaf or a reentry that derives a recursion leaf is compared
     /// with the next supplied entry; a node that derives nothing is skipped
     /// when its memoised count says so; any other is descended into. Every
     /// edge is one visit.
@@ -8706,20 +8696,24 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
         edge: &LeafChild,
         path: &[Box<str>],
         supplied: &[OperationLeafWire],
-        text_laws: &[CheckedArtifactRef],
+        laws: LeafLaws<'_>,
         pins: &mut ScratchVec<Option<Box<str>>>,
     ) -> Result<Visited, LeafWalkEnd> {
         self.charge()?;
         let placed = pins.len();
-        if edge.kind == CheckedNodeKind::ScalarType(ScalarTypeForm::Text) {
-            let pin = text_profile_pin(&edge.target, self)?.ok_or(LeafWalkEnd::Unresolved)?;
+        if let Some(role) = scalar_leaf_role(edge.kind) {
+            let (definitions, pin) = if role == LawRole::TextProfile {
+                let pin = text_profile_pin(&edge.target, self)?.ok_or(LeafWalkEnd::Unresolved)?;
+                (laws.text, Some(pin))
+            } else {
+                (laws.ieee, None)
+            };
             let Some(leaf) = supplied.get(placed) else {
                 return Ok(Visited::Fault(LeafFault::Missing));
             };
             let lawful = matches!(
                 leaf.laws.as_slice(),
-                [law] if law.role_class() == Some(LawRole::TextProfile)
-                    && text_laws.contains(&law.definition)
+                [law] if law.role_class() == Some(role) && definitions.contains(&law.definition)
             );
             if is_recursion_leaf(leaf) || !path_is(leaf, path, None) {
                 return Ok(Visited::Fault(LeafFault::Member(placed, "path")));
@@ -8727,7 +8721,7 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
             if !lawful {
                 return Ok(Visited::Fault(LeafFault::Member(placed, "laws")));
             }
-            self.cx.push(pins, Some(pin)).map_err(LeafWalkEnd::Work)?;
+            self.cx.push(pins, pin).map_err(LeafWalkEnd::Work)?;
             return Ok(Visited::Done);
         }
         let component = self.component(edge.position)?;
@@ -8779,9 +8773,10 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
 }
 
 /// FSpec FR-322: for an entry naming a leaf source, `operation.leaves` lists,
-/// in declaration order, one entry for every `text` leaf of the compared
-/// type, each with that leaf's path (`field:<name>`, `member:<Name>`,
-/// `position:<n>`, `inner`) and one `text_profile` law. A type that reaches
+/// in declaration order, one entry for every text or IEEE leaf of the type,
+/// each with its path (`field:<name>`, `member:<Name>`, `position:<n>`, `inner`)
+/// and a law of the corresponding `text_profile` or `ieee_profile` role.
+/// A type that reaches
 /// itself through a record, tuple or union is admitted (FR-038, "Recursive
 /// compared types"): its text leaves are followed by, at each reentry into a
 /// composite from which text is reachable, a recursion leaf `{path: p +
@@ -8790,22 +8785,22 @@ impl<'g, 'm, 'b> LeafWalk<'g, 'm, 'b> {
 /// an empty list; fewer entries than derived leaves is `operation-law-missing`,
 /// and then one in-order pass places each supplied entry: a leaf that is not
 /// the one derived for its place (a wrong or misordered path, a recursion leaf
-/// anywhere it is not derived), an extra one, or a text leaf whose laws are not
-/// exactly one catalogued `text_profile` definition is
+/// anywhere it is not derived), an extra one, or a scalar leaf whose laws are
+/// not exactly one catalogued definition of the derived role is
 /// `operation-law-mismatch`; a leaf law the lock does not select is
 /// `operation-law-unselected`. Each text leaf's `mode` must be a catalogued
 /// `text_profile` mode (`operation-mode-mismatch` when absent, of another kind
 /// or of an uncatalogued value) and equal the profile its text type pins
-/// (`operation-mode-type-mismatch`); a recursion leaf carries no mode.
+/// (`operation-mode-type-mismatch`). IEEE and recursion leaves carry no mode.
 /// `result_inner` expects leaves only for a `set`, `bag` or `ordered_set`
 /// result; any other result expects none, so a supplied leaf is a mismatch. A
 /// compared type that has a node that does not resolve, a text leaf pinning no
 /// profile, or an option or collection that leads back to itself with no
 /// record or tuple between the two visits is `ill_typed`/`operator-ineligible`;
-/// one too large for the work budget is the budget's refusal. A compared type
-/// reaching `float32` or `float64` is ineligible even though those nodes add
-/// no text leaf. A required compared type that cannot be resolved refuses at
+/// one too large for the work budget is the budget's refusal. A required
+/// compared type that cannot be resolved refuses at
 /// `operation.leaves` rather than accepting an arbitrary leaf list.
+#[implements("FR-038-AC-231", "FSpec-FR-322-AC-112")]
 fn check_leaf_count(
     application: Application<'_>,
     entry: &OperationCatalogEntry,
@@ -8926,10 +8921,15 @@ fn check_leaf_count(
         if operation.leaves.len() < derived {
             return Ok(Err(LeafFault::Missing));
         }
-        let text_laws = catalog
-            .law_role_definitions(LawRole::TextProfile)
-            .unwrap_or_default();
-        walk.first_leaf_fault(&compared, &operation.leaves, text_laws)
+        let laws = LeafLaws {
+            text: catalog
+                .law_role_definitions(LawRole::TextProfile)
+                .unwrap_or_default(),
+            ieee: catalog
+                .law_role_definitions(LawRole::IeeeProfile)
+                .unwrap_or_default(),
+        };
+        walk.first_leaf_fault(&compared, &operation.leaves, laws)
     });
     match walked {
         Ok(Err(LeafFault::Missing)) => refuse(
@@ -8948,9 +8948,7 @@ fn check_leaf_count(
             CheckedPackageRefusalCause::OperationLawMismatch,
         ),
         Ok(Ok(pins)) => {
-            // Every leaf now carries its one catalogued law; the lock must
-            // select it, then each mode must be a catalogued `text_profile`
-            // and the profile its leaf's type pins.
+            // The lock must select each scalar leaf law before mode checks.
             let unselected = operation.leaves.iter().position(|leaf| {
                 leaf.laws
                     .first()
@@ -8966,7 +8964,7 @@ fn check_leaf_count(
             for (at_leaf, (leaf, pin)) in operation.leaves.iter().zip(&pins).enumerate() {
                 let leaf_at = || at.index(at_leaf);
                 let admitted = match &leaf.mode {
-                    // A recursion leaf carries no mode.
+                    // IEEE and recursion leaves carry no mode.
                     Some(_) if pin.is_none() => Err(leaf_at().key("mode")),
                     None if pin.is_none() => Ok(()),
                     None => Err(leaf_at().key("mode")),
@@ -11862,9 +11860,9 @@ mod tests {
         }
     }
 
-    #[trace("TC-048", "FR-038-AC-231")]
+    #[trace("TC-048", "FR-038-AC-231", "FSpec-FR-322-AC-112")]
     #[test]
-    fn compared_ieee_reachability_is_distinct_from_text_leaf_count() {
+    fn compared_ieee_leaves_are_required_and_use_their_own_law_role() {
         for form in ["float32", "float64"] {
             let nodes = vec![
                 record_type_node('r', &[("value", 'f')]),
@@ -11873,12 +11871,91 @@ mod tests {
                 parameter_of('b', 'r'),
             ];
             for identity in ["filament.op.structural.eq", "filament.op.structural.ne"] {
-                for leaves in [json!([]), json!([text_leaf(&["field:value"])])] {
-                    let (outcome, locus) =
-                        leaves_defect(identity, leaves, nodes.clone(), ['a', 'b']);
-                    assert_eq!(outcome, leaves_ineligible(locus), "{form} {identity}");
-                }
+                let (outcome, locus) =
+                    leaves_defect(identity, json!([]), nodes.clone(), ['a', 'b']);
+                assert_eq!(outcome, leaves_missing(locus), "{form} {identity}");
+                let (outcome, locus) = leaves_defect(
+                    identity,
+                    json!([text_leaf(&["field:value"])]),
+                    nodes.clone(),
+                    ['a', 'b'],
+                );
+                assert_eq!(
+                    outcome,
+                    leaves_mismatch(locus, "/0/laws"),
+                    "{form} {identity}"
+                );
             }
+        }
+    }
+
+    #[trace("TC-048", "FR-038-AC-231", "FSpec-FR-322-AC-112")]
+    #[test]
+    fn mixed_ieee_and_text_leaves_validate_path_and_selection_before_modes() {
+        let definition = operation_catalog()
+            .law_role_definitions(LawRole::IeeeProfile)
+            .and_then(|definitions| definitions.first())
+            .expect("catalogued IEEE definition");
+        let text_only = text_selecting_lock();
+        let mut selected = text_selecting_lock();
+        selected.definition_selections.push(definition.clone());
+        for width in ["float32", "float64"] {
+            let mut types = vec![
+                record_type_node('r', &[("numbers", 's'), ("label", 'x')]),
+                collection_type_node('s', "sequence", 'f'),
+                scalar_type_node('f', width),
+                parameter_of('a', 'r'),
+                parameter_of('b', 'r'),
+            ];
+            types.extend(profiled_text());
+            let ieee = json!({
+                "path": ["field:numbers", "inner"],
+                "laws": [law_json("ieee_profile", serde_json::to_value(definition).unwrap())],
+                "mode": null,
+            });
+            let text = text_leaf(&["field:label"]);
+            let check = |leaves, lock| {
+                leaves_defect_locked(
+                    "filament.op.structural.eq",
+                    leaves,
+                    types.clone(),
+                    ['a', 'b'],
+                    None,
+                    lock,
+                )
+            };
+            assert_eq!(check(json!([ieee, text]), &selected).0, Ok(None), "{width}");
+
+            let (outcome, locus) = check(json!([text, ieee]), &selected);
+            assert_eq!(outcome, leaves_mismatch(locus, "/0/path"));
+
+            let mut wrong_law = ieee.clone();
+            wrong_law["laws"][0]["definition"] = dummy_law_definition('Q');
+            let (outcome, locus) = check(json!([wrong_law, text]), &selected);
+            assert_eq!(outcome, leaves_mismatch(locus, "/0/laws"));
+
+            let mut wrong_mode = ieee;
+            wrong_mode["mode"] = json!({"kind": "rounding", "value": "nearest-even"});
+            let (outcome, locus) = check(json!([wrong_mode, text]), &text_only);
+            assert_eq!(
+                outcome,
+                leaves_refused(
+                    locus,
+                    CheckedPackageRefusalCode::InvalidPackage,
+                    "/0/laws/0/definition",
+                    CheckedPackageRefusalCause::OperationLawUnselected
+                )
+            );
+            let (outcome, locus) = check(json!([wrong_mode, text]), &selected);
+            assert_eq!(
+                outcome,
+                leaves_refused(
+                    locus,
+                    CheckedPackageRefusalCode::InvalidPackage,
+                    "/0/mode",
+                    CheckedPackageRefusalCause::OperationModeMismatch
+                )
+            );
         }
     }
 
@@ -12475,7 +12552,14 @@ mod tests {
                 (|| {
                     let count = walk.count(&root).map_err(|_| ())?;
                     let pins = walk
-                        .first_leaf_fault(&root, &supplied, definitions)
+                        .first_leaf_fault(
+                            &root,
+                            &supplied,
+                            super::LeafLaws {
+                                text: definitions,
+                                ieee: &[],
+                            },
+                        )
                         .map_err(|_| ())?
                         .map_err(|_| ())?;
                     Ok::<_, ()>((count, pins))
