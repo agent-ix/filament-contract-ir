@@ -24,6 +24,9 @@ use super::{
 use crate::checked_package::shared::{CheckedNodeId, CheckedOperandEntry};
 use filament_canonical::{Encode, Error, FixedShape, Sink, Writer};
 
+use super::rows;
+use super::CheckedRows;
+
 /// Writes the member `name` whose value has a depth fixed by its type.
 pub(super) fn member<S, T>(writer: &mut Writer<'_, S>, name: &str, value: &T) -> Result<(), Error>
 where
@@ -92,6 +95,19 @@ where
         item.encode_into(writer)?;
     }
     writer.end_array()
+}
+
+pub(super) fn row_elements<S, T, E>(
+    writer: &mut Writer<'_, S>,
+    name: &str,
+    items: &dyn CheckedRows<T, E>,
+) -> Result<(), E>
+where
+    S: Sink + ?Sized,
+    T: Encode,
+    E: From<Error>,
+{
+    rows::encode_member(writer, name, items, |row, writer| row.encode_into(writer))
 }
 
 /// Writes the member `name` as `item`, a value that encodes itself.
@@ -176,31 +192,56 @@ impl<Body: Encode> Encode for CheckedNodeProjectionV2<Body> {
 
 impl<Body: Encode> Encode for CheckedSemanticGraphV2<Body> {
     fn encode_into<S: Sink + ?Sized>(&self, writer: &mut Writer<'_, S>) -> Result<(), Error> {
-        writer.begin_object()?;
-        member(writer, "graph_version", &self.graph_version)?;
-        elements(writer, "nodes", &self.nodes)?;
-        writer.name("operand_rows")?;
-        writer.begin_array()?;
-        for row in &self.operand_rows {
-            writer.begin_array()?;
-            for entry in row {
-                match entry {
-                    CheckedOperandEntry::Node(node) => writer.integer(i128::from(*node))?,
-                    CheckedOperandEntry::Dependency(operand) => {
-                        writer.begin_object()?;
-                        writer.name("node")?;
-                        writer.integer(i128::from(operand.node))?;
-                        writer.name("package")?;
-                        writer.string(&operand.package)?;
-                        writer.end_object()?;
-                    }
-                }
-            }
-            writer.end_array()?;
+        CheckedSemanticGraphRows {
+            graph_version: &self.graph_version,
+            nodes: &self.nodes.as_slice(),
+            operand_rows: &self.operand_rows.as_slice(),
         }
-        writer.end_array()?;
-        writer.end_object()
+        .encode_into(writer)
     }
+}
+
+pub(super) struct CheckedSemanticGraphRows<'a, Body, E> {
+    pub(super) graph_version: &'a str,
+    pub(super) nodes: &'a dyn CheckedRows<CheckedSemanticNodeV2<Body>, E>,
+    pub(super) operand_rows: &'a dyn CheckedRows<Vec<CheckedOperandEntry>, E>,
+}
+
+impl<Body: Encode, E: From<Error>> CheckedSemanticGraphRows<'_, Body, E> {
+    pub(super) fn encode_into<S: Sink + ?Sized>(
+        &self,
+        writer: &mut Writer<'_, S>,
+    ) -> Result<(), E> {
+        writer.begin_object()?;
+        member(writer, "graph_version", self.graph_version)?;
+        row_elements(writer, "nodes", self.nodes)?;
+        rows::encode_member(writer, "operand_rows", self.operand_rows, |row, writer| {
+            encode_operand_row(writer, row)
+        })?;
+        writer.end_object()?;
+        Ok(())
+    }
+}
+
+fn encode_operand_row<S: Sink + ?Sized>(
+    writer: &mut Writer<'_, S>,
+    row: &[CheckedOperandEntry],
+) -> Result<(), Error> {
+    writer.begin_array()?;
+    for entry in row {
+        match entry {
+            CheckedOperandEntry::Node(node) => writer.integer(i128::from(*node))?,
+            CheckedOperandEntry::Dependency(operand) => {
+                writer.begin_object()?;
+                writer.name("node")?;
+                writer.integer(i128::from(operand.node))?;
+                writer.name("package")?;
+                writer.string(&operand.package)?;
+                writer.end_object()?;
+            }
+        }
+    }
+    writer.end_array()
 }
 
 impl<Body: Encode> Encode for CheckedSemanticNodeV2<Body> {

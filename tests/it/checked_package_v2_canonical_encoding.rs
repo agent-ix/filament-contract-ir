@@ -13,12 +13,14 @@ use crate::support::checked_package::{
 };
 use filament_canonical::{Encode, Error, FixedShape, LimitKind, Limits};
 use filament_contract_model::{
-    encode_checked_package_v2, CheckedCapability, CheckedCapabilityDisposition,
-    CheckedDependencyClockSelection, CheckedDependencySelection, CheckedDiagnosticV2,
-    CheckedDiagnosticsV2, CheckedJson, CheckedJsonError, CheckedNodeId, CheckedNodePathSegment,
-    CheckedPackageLockV2, CheckedPackageReadLimits, CheckedPackageRefusal,
-    CheckedPackageRefusalCode, CheckedPackageV2ReadResult, CheckedSelectionRole,
-    CheckedSemanticGraphV2, CheckedSemanticNodeV2, CheckedSourceMapEntry, CheckedTerm,
+    encode_checked_package_rows_v2, encode_checked_package_v2, CheckedCapability,
+    CheckedCapabilityDisposition, CheckedDependencyClockSelection, CheckedDependencySelection,
+    CheckedDiagnosticV2, CheckedDiagnosticsV2, CheckedJson, CheckedJsonError, CheckedNodeId,
+    CheckedNodePathSegment, CheckedOperandEntry, CheckedPackageLockV2, CheckedPackageReadLimits,
+    CheckedPackageRefusal, CheckedPackageRefusalCode, CheckedPackageRowsV2,
+    CheckedPackageSidecarsRef, CheckedPackageSourceCorrespondenceRef, CheckedPackageV2ReadResult,
+    CheckedRows, CheckedSelectionRole, CheckedSemanticGraphV2, CheckedSemanticNodeV2,
+    CheckedSourceMapEntry, CheckedTerm, TemporalClauseName,
 };
 use ix_trace_rs::trace;
 use serde::de::DeserializeOwned;
@@ -147,6 +149,231 @@ fn graph_of(package: &Value) -> CheckedSemanticGraphV2 {
 
 fn raw_graph_of(package: &Value) -> CheckedSemanticGraphV2<Value> {
     typed(&crate::support::checked_package::wire_form(package)["semantic_graph"])
+}
+
+#[derive(Debug)]
+enum RowsWriterError {
+    Canonical(Error),
+    Producer { row: usize },
+}
+
+impl From<Error> for RowsWriterError {
+    fn from(error: Error) -> Self {
+        Self::Canonical(error)
+    }
+}
+
+struct TestRows<'a, T> {
+    rows: &'a [T],
+    declared: usize,
+    fail_at: Option<usize>,
+}
+
+impl<'a, T> TestRows<'a, T> {
+    fn new(rows: &'a [T]) -> Self {
+        Self {
+            rows,
+            declared: rows.len(),
+            fail_at: None,
+        }
+    }
+}
+
+impl<T: Clone> CheckedRows<T, RowsWriterError> for TestRows<'_, T> {
+    fn len(&self) -> usize {
+        self.declared
+    }
+
+    fn visit(
+        &self,
+        visitor: &mut dyn FnMut(&T) -> Result<(), RowsWriterError>,
+    ) -> Result<(), RowsWriterError> {
+        for (index, row) in self.rows.iter().enumerate() {
+            if self.fail_at == Some(index) {
+                return Err(RowsWriterError::Producer { row: index });
+            }
+            visitor(&row.clone())?;
+        }
+        Ok(())
+    }
+}
+
+struct RowsWriterFixture {
+    name: Box<str>,
+    lock: CheckedPackageLockV2,
+    graph: CheckedSemanticGraphV2<Value>,
+    source_map: Vec<CheckedSourceMapEntry>,
+    capabilities: Vec<CheckedCapability>,
+    diagnostics: CheckedDiagnosticsV2,
+}
+
+impl RowsWriterFixture {
+    fn new(wire: &Value) -> Self {
+        Self {
+            name: typed(&wire["name"]),
+            lock: typed(&wire["lock"]),
+            graph: typed(&wire["semantic_graph"]),
+            source_map: typed_each(&wire["source_map"]),
+            capabilities: typed_each(&wire["capability_report"]),
+            diagnostics: typed(&wire["diagnostics"]),
+        }
+    }
+
+    fn inputs<'a>(
+        &'a self,
+        nodes: &'a dyn CheckedRows<CheckedSemanticNodeV2<Value>, RowsWriterError>,
+        operands: &'a dyn CheckedRows<Vec<CheckedOperandEntry>, RowsWriterError>,
+        sources: &'a dyn CheckedRows<CheckedSourceMapEntry, RowsWriterError>,
+    ) -> CheckedPackageRowsV2<'a, Value, RowsWriterError> {
+        CheckedPackageRowsV2 {
+            name: &self.name,
+            lock: &self.lock,
+            graph_version: &self.graph.graph_version,
+            nodes,
+            operand_rows: operands,
+            source_map: sources,
+            refinement_step_rows: None,
+            checked_term_data: None,
+            temporal_bindings: None,
+            temporal_clause_names: None,
+            claim_names: None,
+            protocol_correlation_occurrences: None,
+            protocol_requirement_occurrences: None,
+            schedulability_claims: None,
+            requirement_items: None,
+            path_condition_frames: None,
+            operation_effects: None,
+            operation_bodies: None,
+            type_invariant_forms: None,
+            capability_report: &self.capabilities,
+            diagnostics: &self.diagnostics,
+        }
+    }
+}
+
+#[trace("FR-051-AC-9")]
+#[test]
+fn rows_writer_matches_closed_wire_and_slice_bytes_at_exact_limit() {
+    let mut wire = crate::support::checked_package::wire_form(&v2_all_families());
+    let temporal_names = wire["temporal_clause_names"].clone();
+    wire.as_object_mut().expect("envelope").retain(|name, _| {
+        matches!(
+            name.as_str(),
+            "contract_version"
+                | "name"
+                | "lock"
+                | "semantic_graph"
+                | "source_map"
+                | "capability_report"
+                | "diagnostics"
+        )
+    });
+    wire["semantic_graph"]["operand_rows"][0] =
+        json!([0, {"node": 2, "package": "acme/dependency"}]);
+    let fixture = RowsWriterFixture::new(&wire);
+    let nodes = TestRows::new(&fixture.graph.nodes);
+    let operands = TestRows::new(&fixture.graph.operand_rows);
+    let sources = TestRows::new(&fixture.source_map);
+    let names: Vec<TemporalClauseName> = typed_each(&temporal_names);
+
+    for selected in [None, Some(&[][..]), Some(names.as_slice())] {
+        if let Some(rows) = selected {
+            wire["temporal_clause_names"] = json!(rows);
+        }
+        let expected = serde_bytes(&wire);
+        let bytes = u64::try_from(expected.len()).expect("test fixture length");
+        let actual = |ceiling| {
+            let mut inputs = fixture.inputs(&nodes, &operands, &sources);
+            inputs.temporal_clause_names =
+                selected.as_ref().map(|rows| rows as &dyn CheckedRows<_, _>);
+            encode_checked_package_rows_v2(inputs, Limits::new(ceiling))
+        };
+        assert_eq!(actual(bytes).expect("exact row bytes"), expected);
+        assert!(matches!(
+            actual(bytes - 1),
+            Err(RowsWriterError::Canonical(Error::Limit(limit)))
+                if limit.kind == LimitKind::CanonicalBytes && limit.bound == bytes - 1
+        ));
+        assert_eq!(
+            encode_checked_package_v2(
+                &fixture.name,
+                &fixture.lock,
+                &fixture.graph,
+                CheckedPackageSourceCorrespondenceRef {
+                    source_map: &fixture.source_map,
+                    refinement_step_rows: None,
+                },
+                CheckedPackageSidecarsRef {
+                    checked_term_data: None,
+                    temporal_bindings: None,
+                    temporal_clause_names: selected,
+                    claim_names: None,
+                    schedulability_claims: None,
+                    operation_effects: None,
+                    operation_bodies: None,
+                },
+                &fixture.capabilities,
+                &fixture.diagnostics,
+                Limits::new(bytes),
+            )
+            .expect("exact slice bytes"),
+            expected,
+        );
+    }
+}
+
+#[trace("FR-051-AC-9", "FR-038-AC-377")]
+#[test]
+fn rows_writer_rejects_count_and_inline_path_errors_and_propagates_producer_failure() {
+    let wire = crate::support::checked_package::wire_form(&v2_all_families());
+    let mut fixture = RowsWriterFixture::new(&wire);
+    let limits = Limits::new(FIXTURE_CEILING);
+    let nodes = fixture.graph.nodes.as_slice();
+    let operands = fixture.graph.operand_rows.as_slice();
+    let mut sources = TestRows::new(&fixture.source_map);
+    for declared in [sources.rows.len() - 1, sources.rows.len() + 1] {
+        sources.declared = declared;
+        assert!(matches!(
+            encode_checked_package_rows_v2(fixture.inputs(&nodes, &operands, &sources), limits),
+            Err(RowsWriterError::Canonical(Error::Internal { .. }))
+        ));
+    }
+    sources.declared = sources.rows.len();
+    sources.fail_at = Some(1);
+    assert!(matches!(
+        encode_checked_package_rows_v2(fixture.inputs(&nodes, &operands, &sources), limits),
+        Err(RowsWriterError::Producer { row: 1 })
+    ));
+
+    let embedded_id = Arc::new(fixture.graph.nodes[1].node_id.clone());
+    fixture.graph.nodes[0]
+        .node_id
+        .path
+        .push(CheckedNodePathSegment::Node(embedded_id));
+    let encode = |fixture: &RowsWriterFixture, limits| {
+        encode_checked_package_rows_v2(
+            fixture.inputs(
+                &fixture.graph.nodes.as_slice(),
+                &fixture.graph.operand_rows.as_slice(),
+                &fixture.source_map.as_slice(),
+            ),
+            limits,
+        )
+    };
+    assert!(matches!(
+        encode(&fixture, Limits::new(0)),
+        Err(RowsWriterError::Canonical(Error::Internal { .. }))
+    ));
+    fixture.graph.nodes[0].node_id.path.pop();
+    fixture.graph.nodes[0].body = json!({
+        "term": "dependency_reference",
+        "package": "acme/library",
+        "node": {"package": "acme/library", "path": ["owned", {"node": 0}], "ordinal": 0}
+    });
+    assert!(matches!(
+        encode(&fixture, limits),
+        Err(RowsWriterError::Canonical(Error::Internal { .. }))
+    ));
 }
 
 /// The envelope writes graph-local index operands, and refuses a structural

@@ -308,6 +308,7 @@ pub use checked_package::{
     TemporalBinding, TemporalClauseName, TemporalForm, TerminalDeclaration, TerminalRow,
     TimedModelForm, TypeInvariantFormRow, ValueForm, CHECKED_PACKAGE_V2, CONTRACT_PACKAGE_VERSION,
 };
+pub use checked_package::{encode_checked_package_rows_v2, CheckedPackageRowsV2, CheckedRows};
 pub use checked_package::{
     read_checked_package_structural, read_checked_package_with_catalog_bounded, DefinitionCatalog,
 };

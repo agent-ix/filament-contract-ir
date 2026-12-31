@@ -34,9 +34,11 @@ When a producer has assembled the typed members of a complete checked-package V2
 
 The public `encode_checked_package_v2` function takes a package `name`, `&CheckedPackageLockV2`, `&CheckedSemanticGraphV2`, `CheckedPackageSourceCorrespondenceRef` (the source-map slice and optional refinement-step rows), `Option<&CheckedTermDataV2>` for the producer-captured equality, protocol-location, dispatch and probabilistic-claim rows, `&[CheckedCapability]`, `&CheckedDiagnosticsV2`, and explicit `filament_canonical::Limits`. The package name is its identity; no package id, preimage, projection, digest or seal is accepted or constructed. The graph contains structural `CheckedNodeId` values `{package, path, ordinal}`. The function accepts no source text, compiler state, model document, admitted package or closure.
 
+`encode_checked_package_rows_v2` takes a borrowed `CheckedPackageRowsV2` descriptor and the same limits. The descriptor borrows the package name, lock, graph version, capability report, diagnostics and optional checked term data. Graph nodes, operand rows, source-map rows and the optional top-level row carriers use typed `CheckedRows<T, E>` producers. Each producer declares its exact length and visits rows in wire order, lending each row for the duration of a fallible callback. Each traversal SHALL produce the same rows in the same order and stop on the first producer or callback error.
+
 ## Outputs
 
-`Result<Vec<u8>, filament_canonical::Error>`: complete canonical V2 bytes or the canonical encoder's typed error with no bytes. The function has no public envelope value or builder result.
+`Result<Vec<u8>, filament_canonical::Error>` from the slice encoder and `Result<Vec<u8>, E>` from the row encoder, where `E: From<filament_canonical::Error>`. Success returns the complete canonical V2 bytes. A failure returns only the typed error. Neither function returns a public envelope value or builder result.
 
 ## Behavior
 
@@ -46,7 +48,7 @@ The public `encode_checked_package_v2` function takes a package `name`, `&Checke
 - The reader SHALL validate the resulting package independently under FR-038 and FSpec FR-322, including sidecar joins and duplicate keys.
 - The encoder SHALL NOT silently normalize, sort, rekey or repair graph nodes, selections or producer-captured sidecar facts. Successfully writing bytes does not claim admission.
 
-The producer-facing API remains the one typed encode function. `CheckedPackageV2` remains a reader-admitted value, never constructed by this function. FSL's adoption of this API is a separate producer task; an IR synthetic external-consumer test does not claim FSL adoption.
+The slice encoder SHALL adapt its borrowed slices to the row encoder, using the same private envelope declaration, row encoders and canonical writer. The row encoder SHALL preflight path segments of graph node identities, semantic types and dependencies before opening the writer, verify the exact row count on every traversal, and run the final inline-node-path check on the complete bytes. Producer errors SHALL propagate unchanged and canonical errors, including declared row count mismatches, SHALL convert to `E`. `CheckedPackageV2` remains a reader-admitted value. FSL adoption remains a separate producer task.
 
 ### Schedulability carrier preservation
 
@@ -84,6 +86,7 @@ builder, evaluator or certificate member.
 | FR-051-AC-6 | A default-feature external producer constructs two typed nonempty probabilistic-claim rows using FSpec `PC-01` and `PC-02` identities by reference, passes them through the borrowed public encoder, and the strict reader admits both with their exact distinct declaration `NodeRef` and claim occurrence. The bytes equal the same five-array private envelope's canonical bytes; no name/span inference, row dropping, sorting or pre-admission occurs on the writer path. `None` and `Some` with five empty arrays remain distinct through write/read round trips. | Test (TC-451, TC-233) |
 | FR-051-AC-7 | Implemented. An external producer encodes the complete SCC-01 and SCC-02 packages with `CheckedPackageSidecarsRef::schedulability_claims`; strict read and borrowed re-encode/read preserve the complete FR-482 body and every exact declaration-occurrence row, including both shared-node occurrences. The bytes equal the private envelope's canonical bytes at an exact measured byte limit; one byte less returns only the typed canonical limit error. `None` omits the index and `Some(empty)` encodes an empty array, with no writer normalization; malformed joins, missing coverage or reversed rows can be encoded but retain FR-038's refusal on read. No row or body clone or admission-proof constructor is introduced. | Test |
 | FR-051-AC-8 | Planned until QSL-3121's expanded row lands. An external producer encodes each exact `CheckedSchedulabilityClaimRow` field and both binding arrays; strict read and borrowed re-encode/read preserve every task-set identifier and binding field, its row key `(declaration, occurrence)`, and supplied array order. `None` omits the index and `Some(empty)` encodes an empty array. The encoder writes a malformed or descending row unchanged; only strict read refuses it under FR-038. | Test |
+| FR-051-AC-9 | An external typed row producer returns bytes identical to the slice encoder and an independent canonical fixture, including graph nodes, local and dependency operands, source-map order, and absent versus present empty sidecars. An exact ceiling succeeds and a one-byte-short ceiling, either row count mismatch, or an inline node path returns a converted canonical error and no bytes. A producer's own failure is returned unchanged. Node identity paths are preflighted before writing begins. | Test |
 
 ## Dependencies
 
