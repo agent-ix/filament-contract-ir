@@ -12,9 +12,9 @@
 //! cycle's members share one `recursion_group`.
 
 use crate::support::checked_package::{
-    BOOLEAN_KEY, ExpectedRefusal, INTEGER_KEY, canonical, evidence_for, fixture_source, node_id,
-    nominal_package, owned_structural_node, pointer, reassign_node_ids, refusal, refusal_at,
-    settle, source_owner,
+    canonical, evidence_for, fixture_source, node_id, nominal_package, owned_structural_node,
+    pointer, reassign_node_ids, refusal, refusal_at, settle, source_owner, ExpectedRefusal,
+    BOOLEAN_KEY, INTEGER_KEY,
 };
 use filament_contract_model::{
     CheckedNodeId, CheckedNodePathSegment, CheckedNodeTag, CheckedPackageLimit,
@@ -23,7 +23,7 @@ use filament_contract_model::{
     ContractPackageReadResult, ContractPackageWireV1, ContractRootViewV1, LoweringProfileRef,
 };
 use ix_trace_rs::trace;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 type Typed = (String, Value);
@@ -564,9 +564,9 @@ fn residual_operand_source_reads_referenced_application_result_type() {
     assert_eq!(refusal.cause, None);
 }
 
-#[trace("TC-048", "FR-038-AC-231")]
+#[trace("TC-048", "FR-038-AC-231", "FSpec-FR-322-AC-112")]
 #[test]
-fn residual_compared_type_reaching_ieee_refuses_but_integer_control_admits() {
+fn compared_ieee_types_require_their_leaves_and_integer_control_admits() {
     for ieee in ["float32", "float64"] {
         for shape in ["record", "tuple", "option", "sequence"] {
             let outer = match shape {
@@ -589,8 +589,20 @@ fn residual_compared_type_reaching_ieee_refuses_but_integer_control_admits() {
                 ),
                 "{shape}<{ieee}> has an independently admitted graph"
             );
+            let path = match shape {
+                "record" => field("value"),
+                "tuple" => "position:0".to_owned(),
+                _ => "inner".to_owned(),
+            };
             for identity in ["filament.op.structural.eq", "filament.op.structural.ne"] {
-                for leaves in [vec![], vec![text_leaf(&[field("value")])]] {
+                for (leaves, suffix, cause) in [
+                    (vec![], "", CheckedPackageRefusalCause::OperationLawMissing),
+                    (
+                        vec![text_leaf(std::slice::from_ref(&path))],
+                        "/0/laws",
+                        CheckedPackageRefusalCause::OperationLawMismatch,
+                    ),
+                ] {
                     let (mut package, _) =
                         equality_package(vec![outer.clone(), scalar(ieee, ieee)], "r", leaves);
                     let application = edit_application(&mut package, |node| {
@@ -599,12 +611,12 @@ fn residual_compared_type_reaching_ieee_refuses_but_integer_control_admits() {
                     assert_eq!(
                         read(&package, CheckedPackageReadLimits::bounded()),
                         refusal_at(
-                            CheckedPackageRefusalCode::IllTyped,
-                            &leaves_pointer(&package, &application),
-                            Some(CheckedPackageRefusalCause::OperatorIneligible),
+                            CheckedPackageRefusalCode::InvalidPackage,
+                            &format!("{}{suffix}", leaves_pointer(&package, &application)),
+                            Some(cause),
                             &application,
                         ),
-                        "{shape}<{ieee}> under {identity} is not equality eligible"
+                        "{shape}<{ieee}> under {identity} requires its IEEE leaf"
                     );
                 }
             }
@@ -628,9 +640,9 @@ fn residual_compared_type_reaching_ieee_refuses_but_integer_control_admits() {
     }
 }
 
-#[trace("TC-048", "FR-038-AC-180", "FR-038-AC-231")]
+#[trace("TC-048", "FR-038-AC-180", "FR-038-AC-231", "FSpec-FR-322-AC-112")]
 #[test]
-fn residual_float_rounding_compared_type_refuses_after_graph_admission() {
+fn compared_float_rounding_domains_require_their_ieee_leaf_after_graph_admission() {
     for ieee in ["float32", "float64"] {
         let rounded = node(
             "rounded",
@@ -661,7 +673,14 @@ fn residual_float_rounding_compared_type_refuses_after_graph_admission() {
             "float_rounding<{ieee}> has an independently admitted graph"
         );
         for identity in ["filament.op.structural.eq", "filament.op.structural.ne"] {
-            for leaves in [vec![], vec![text_leaf(&[field("value")])]] {
+            for (leaves, suffix, cause) in [
+                (vec![], "", CheckedPackageRefusalCause::OperationLawMissing),
+                (
+                    vec![text_leaf(&[field("value")])],
+                    "/0/laws",
+                    CheckedPackageRefusalCause::OperationLawMismatch,
+                ),
+            ] {
                 let (mut package, _) = equality_package(types.clone(), "r", leaves);
                 let application = edit_application(&mut package, |node| {
                     node["body"]["operation"]["identity"] = json!(identity);
@@ -669,12 +688,12 @@ fn residual_float_rounding_compared_type_refuses_after_graph_admission() {
                 assert_eq!(
                     read(&package, CheckedPackageReadLimits::bounded()),
                     refusal_at(
-                        CheckedPackageRefusalCode::IllTyped,
-                        &leaves_pointer(&package, &application),
-                        Some(CheckedPackageRefusalCause::OperatorIneligible),
+                        CheckedPackageRefusalCode::InvalidPackage,
+                        &format!("{}{suffix}", leaves_pointer(&package, &application)),
+                        Some(cause),
                         &application,
                     ),
-                    "float_rounding<{ieee}> under {identity} is not equality eligible"
+                    "float_rounding<{ieee}> under {identity} requires its IEEE leaf"
                 );
             }
         }
@@ -1036,7 +1055,7 @@ fn residual_flatten_sequence_result_does_not_compare_its_ieee_element() {
     }
 }
 
-#[trace("TC-048", "FR-038-AC-231")]
+#[trace("TC-048", "FR-038-AC-231", "FSpec-FR-322-AC-112")]
 #[test]
 fn residual_contains_sequence_compares_its_ieee_element() {
     for form in ["float32", "float64", "integer"] {
@@ -1065,6 +1084,7 @@ fn residual_contains_sequence_compares_its_ieee_element() {
             vec![vec![], vec![text_leaf(&[])]]
         };
         for leaves in leaf_lists {
+            let empty = leaves.is_empty();
             let (mut package, _) = equality_package(types.clone(), "r", leaves);
             let element_id = scalar_id(&package, form);
             let application = edit_application(&mut package, |node| {
@@ -1086,9 +1106,17 @@ fn residual_contains_sequence_compares_its_ieee_element() {
                 assert_eq!(
                     outcome,
                     refusal_at(
-                        CheckedPackageRefusalCode::IllTyped,
-                        &leaves_pointer(&package, &application),
-                        Some(CheckedPackageRefusalCause::OperatorIneligible),
+                        CheckedPackageRefusalCode::InvalidPackage,
+                        &format!(
+                            "{}{}",
+                            leaves_pointer(&package, &application),
+                            if empty { "" } else { "/0/laws" }
+                        ),
+                        Some(if empty {
+                            CheckedPackageRefusalCause::OperationLawMissing
+                        } else {
+                            CheckedPackageRefusalCause::OperationLawMismatch
+                        }),
                         &application,
                     ),
                     "sequence<{form}> contains compares the element"

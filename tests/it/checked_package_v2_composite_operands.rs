@@ -1369,10 +1369,9 @@ fn tc_048_eligible_scalar_and_bounded_forms_keep_authored_positions_and_source_k
         aggregate(vec![]),
     );
     types.insert("model_population".into(), population);
-    // Float32, Float64 and float_rounding would make the compared record
-    // ineligible under FR-038-AC-231. This projection covers the fifteen
-    // forms whose comparison admits through the public reader.
-    assert_eq!(types.len(), 15, "all comparison-eligible forms");
+    // The IEEE leaf admission controls exercise Float32, Float64 and
+    // float_rounding separately.
+    assert_eq!(types.len(), 15, "forms covered by this projection");
     let names = types.keys().cloned().collect::<Vec<_>>();
     let fields = names
         .iter()

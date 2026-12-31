@@ -242,10 +242,12 @@ FR-038-AC-225 through FR-038-AC-227 have tagged public-reader controls for
 FSpec FR-322's aggregate-bodied `value`/`union_value` application keys. They
 use the authentic FSpec positive fixture and its tampered-key adverse controls;
 IR-739's tagged reader and conformance tests passed.
-FR-038-AC-228 through FR-038-AC-231 are planned public-reader controls for
+FR-038-AC-228 through FR-038-AC-230 are planned public-reader controls for
 the catalog's three leaf-source selectors, earlier first-operand family
-refusals, nested IEEE ineligibility and result-inner sequence exception. They
+refusals and the result-inner sequence exception. They
 do not claim a runtime result until IR-491 implements and runs tagged tests.
+FR-038-AC-231 covers nested IEEE leaf admission and the exact missing,
+misplaced, unselected, and non-null mode refusals required by FSpec FR-322.
 FR-038-AC-217 and FR-038-AC-218 (merged FSpec FR-272) cover the
 absence of content-mismatch and digest-derived expected/actual identity fields, while independent dependency selection and conflicting-definition refusals retain typed loci.
 
@@ -1320,16 +1322,15 @@ and catalog, never computed by asking the reader twice.
    `operation.leaves` with both empty and supplied lists. The selected
    element adds no `inner` prefix; a wrong-prefixed supplied leaf refuses.
 4. For AC-231, use genuine Float32 and Float64 type nodes with their current
-   FSpec scalar and rounding shapes. In a separately identity-valid package,
-   place each under a record, tuple, option and sequence compared by
-   `structural.eq` and `.ne`, and under the element of a sequence used by
-   `collection.contains`. Both empty leaves and an authored text leaf refuse
-   `ill_typed`/`operator-ineligible` at `operation.leaves`. Change only the
-   nested IEEE type to Integer, refresh all identities and assert admission
-   with exactly empty leaves. A valid `collection.flatten` result of
-   `sequence<Float32>` and `sequence<Float64>` admits with no leaves; a
-   set, bag or ordered set of an IEEE-bearing element is never used as an
-   admission control because FSpec FR-144 forbids its type.
+   FSpec scalar and rounding shapes. Admit a sequence compared by
+   `structural.eq` and `.ne` with its leaf at `inner`, and exercise the
+   empty-path leaf for `collection.contains` and a set-like result. In a
+   mixed record, supply the IEEE and text leaves in declaration order.
+   Check an omitted leaf, a wrong path, role, or definition, an unselected
+   IEEE law, and a non-null mode against their exact typed refusals and
+   pointers. Changing the nested IEEE type to Integer admits with no leaves.
+   A valid `collection.flatten` with a `sequence<Float32>` or
+   `sequence<Float64>` result still expects no leaves.
 
 ## Exact operation leaves (FR-038-AC-44)
 
