@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Reader-boundary witnesses for IEEE literal/type agreement and cross-width
-//! conversion results (FR-038-AC-222/223). Every package carries freshly
-//! assigned structural node IDs.
+//! Reader-boundary witnesses for IEEE literal/type agreement, cross-width
+//! conversion results, and recursive equality leaves (FR-038-AC-222/223/231).
+//! Every package carries freshly assigned structural node IDs.
 
 use crate::support::checked_package::{
     boolean_key, canonical, evidence_for, node_id, pointer, refresh_identity, settle,
@@ -176,6 +176,119 @@ fn familyless_type(package: &Value, tag: &str, form: &str) -> Value {
         .find(|node| node["node_tag"] == tag && node["semantic_form"] == form)
         .unwrap_or_else(|| panic!("fixture lacks {tag}/{form}"))["node_id"]
         .clone()
+}
+
+fn with_ieee_sequence_comparison(family: &str, operator: &str) -> (Value, usize) {
+    let (mut package, _) = with_ieee_literal("float32_bits", "float32");
+    let element = familyless_type(&package, "scalar_type", family);
+    let boolean = familyless_type(&package, "scalar_type", "boolean");
+    let profile = json!({
+        "authority": "agent-ix", "identity": "filament.value.ieee754-2019-default/v1",
+    });
+    package["lock"]["definition_selections"] = json!([profile.clone()]);
+    let nodes = package["semantic_graph"]["nodes"]
+        .as_array_mut()
+        .expect("nodes");
+    let sequence_id = node_id("ieee/sequence");
+    nodes.push(json!({
+        "node_id": sequence_id,
+        "schema_version": "filament.checked-semantic-graph/v2",
+        "node_tag": "composite_type", "semantic_form": "sequence",
+        "semantic_type": sequence_id, "dependencies": [element],
+        "occurrences": [{"role": "type", "ordinal": 0}],
+        "body": {"term": "aggregate", "members": [{"term": "reference", "target": element}]},
+    }));
+    let mut parameter = nodes
+        .iter()
+        .find(|node| node["node_tag"] == "value" && node["semantic_form"] == "parameter")
+        .expect("fixture parameter")
+        .clone();
+    let parameter_id = node_id("ieee/sequence/operand");
+    parameter["node_id"] = parameter_id.clone();
+    parameter["semantic_type"] = sequence_id;
+    parameter["body"]["members"][0]["value"]["value"] = json!("ieeeSequence");
+    nodes.push(parameter);
+
+    let argument = json!({"term": "reference", "target": parameter_id});
+    let position = nodes.len();
+    nodes.push(json!({
+        "node_id": node_id("ieee/sequence/comparison"),
+        "schema_version": "filament.checked-semantic-graph/v2",
+        "node_tag": "expression", "semantic_form": "binary",
+        "semantic_type": boolean, "dependencies": [],
+        "occurrences": [{"role": "expression", "ordinal": 0}],
+        "body": {
+            "term": "application", "operator": "binary", "result_type": boolean,
+            "operation": {
+                "identity": format!("filament.op.structural.{operator}"),
+                "laws": [], "mode": null, "member": null,
+                "leaves": [{
+                    "path": ["inner"], "mode": null,
+                    "laws": [{"role": "ieee_profile", "definition": profile}],
+                }],
+            },
+            "arguments": [argument, argument],
+        },
+    }));
+    settle(&mut package);
+    (package, position)
+}
+
+#[trace(
+    "TC-048",
+    "FR-038-AC-231",
+    "FSpec-FR-322-AC-112",
+    "FSpec-FR-149-AC-9",
+    "FSpec-FR-149-AC-25"
+)]
+#[test]
+fn tc_048_ieee_sequence_comparison_requires_exact_inner_profile_leaf() {
+    for family in ["float64", "float32"] {
+        for operator in ["eq", "ne"] {
+            let (package, position) = with_ieee_sequence_comparison(family, operator);
+            let outcome = read(&package);
+            assert!(
+                matches!(outcome, CheckedPackageV2ReadResult::Admitted(_)),
+                "structural.{operator} on Sequence<{family}> with its IEEE leaf: {outcome:?}"
+            );
+
+            for (field, value, expected_cause) in [
+                (
+                    "path",
+                    json!(["inner", "inner"]),
+                    CheckedPackageRefusalCause::OperationLawMismatch,
+                ),
+                (
+                    "mode",
+                    json!({"kind": "rounding", "value": "exact"}),
+                    CheckedPackageRefusalCause::OperationModeMismatch,
+                ),
+            ] {
+                let mut malformed = package.clone();
+                malformed["semantic_graph"]["nodes"][position]["body"]["operation"]["leaves"][0]
+                    [field] = value;
+                settle(&mut malformed);
+                let outcome = read(&malformed);
+                let CheckedPackageV2ReadResult::Refused(refusal) = outcome else {
+                    panic!(
+                        "malformed IEEE leaf {field} on structural.{operator} of Sequence<{family}>: {outcome:?}"
+                    );
+                };
+                assert_eq!(refusal.code, CheckedPackageRefusalCode::InvalidPackage);
+                assert_eq!(refusal.cause, Some(expected_cause));
+                assert_eq!(
+                    refusal.loci[0].path.clone(),
+                    Some(pointer(&format!(
+                        "/semantic_graph/nodes/{position}/body/operation/leaves/0/{field}"
+                    )))
+                );
+                assert_eq!(
+                    serde_json::to_value(refusal.locus()).expect("locus"),
+                    malformed["semantic_graph"]["nodes"][position]["node_id"]
+                );
+            }
+        }
+    }
 }
 
 fn assert_literal_type_refusal(package: &Value, position: usize, suffix: &str) {
