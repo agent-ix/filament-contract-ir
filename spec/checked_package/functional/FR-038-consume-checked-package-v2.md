@@ -5235,30 +5235,28 @@ type, the inner type of the first operand, or, for a `set`, `bag` or
 `sequence` included, expects none. The reader walks that type through aliases
 and bounded domains, the fields of a `record`, the positions of a `tuple` and
 the inner type of an `option`, `sequence`, `set`, `bag` or `ordered_set`, and
-counts its `text` leaves. A type with none expects none, so an empty `leaves`
-is admitted; fewer supplied leaves than derived leaves (the text leaves and,
-for a type that reaches itself, its recursion leaves) refuse as
+counts its text, IEEE and recursion leaves. A type with no derived leaves
+admits an empty `leaves` list. Fewer supplied leaves than derived leaves refuse as
 `operation-law-missing` at `operation.leaves`.
 
-The leaves supplied must be exactly the derived ones: the text leaves and the
-recursion leaves described under Recursive compared types. The rules in this
-and the next paragraph are about text leaves. The expected path of a
-text leaf is its `field:<name>`, `position:<n>` and `inner` segments from the
-compared type, and each text leaf carries exactly one law, of role `text_profile`
-and a definition the operation catalog lists for that role. More supplied
-text leaves than text leaves derived, a leaf at another path or out of declaration order,
-and a leaf whose laws are not that one law each refuse as `invalid_package`
+The supplied leaves must match the derived leaves in order. A scalar leaf's
+path follows the `field:<name>`, `member:<Name>`, `position:<n>` and `inner`
+segments from the compared type. Each text leaf carries exactly one
+`text_profile` law and each Float32 or Float64 leaf carries exactly one
+`ieee_profile` law, with a definition listed for that role in the operation
+catalog. An extra leaf, a leaf at another path or out of declaration order,
+and a scalar leaf whose laws differ from the derived role refuse as `invalid_package`
 with cause `operation-law-mismatch`, at the first extra leaf, or at the `path`
 or `laws` of the first leaf that differs. A leaf whose law the lock does not
 select then refuses `operation-law-unselected` at that law's `definition`. An
 entry that names no leaf source takes no leaves, and a supplied one refuses
 `operation-law-mismatch` at `operation.leaves/0`. The expected paths are
 derived one at a time, never listed ahead, and only after the leaf count is
-settled; the number of text leaves is memoised per type node, where a node's
+settled. The number of leaves is memoised per type node, where a node's
 entry applies (Recursive compared types states where, for a type that reaches
 itself). For a type none of whose nodes reaches an open composite, deriving them
 costs the supplied leaves times the nesting depth times the width of a node's
-fields, since a sibling holding no text is entered and skipped; for a type that
+fields, since a sibling deriving no leaves is entered and skipped. For a type that
 reaches itself the visit limit alone bounds the cost. Each visit is
 counted against the read's visit limit. The component search that decides where
 a memoised count applies counts one visit per reachable type node, against the
