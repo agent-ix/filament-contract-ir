@@ -35,6 +35,8 @@ mod dependency_references;
 mod dispatch_projection;
 mod edge_existence;
 pub(in crate::checked_package) mod encode;
+mod rows;
+pub use rows::{encode_checked_package_rows_v2, CheckedPackageRowsV2, CheckedRows};
 mod equality_projection;
 mod execution_point;
 mod execution_point_accessor;
@@ -1270,17 +1272,16 @@ macro_rules! encode_envelope_field {
     ($writer:expr, $name:expr, $value:expr, nested) => {
         encode::encoded($writer, $name, $value)?
     };
-    ($writer:expr, $name:expr, $value:expr, elements) => {
-        encode::elements($writer, $name, $value)?
+    ($writer:expr, $name:expr, $value:expr, graph) => {
+        $writer.name($name)?;
+        $value.encode_into($writer)?
     };
-    ($writer:expr, $name:expr, $value:expr, optional) => {
-        if let Some(value) = $value {
-            encode::member($writer, $name, value)?;
-        }
+    ($writer:expr, $name:expr, $value:expr, elements) => {
+        encode::row_elements($writer, $name, $value)?
     };
     ($writer:expr, $name:expr, $value:expr, optional_elements) => {
         if let Some(value) = $value {
-            encode::elements($writer, $name, value)?;
+            encode::row_elements($writer, $name, value)?;
         }
     };
 }
@@ -1321,72 +1322,51 @@ macro_rules! checked_package_envelope {
             type_invariant_forms: Option<I>,
         }
 
-        impl<Body: filament_canonical::Encode> filament_canonical::Encode for CheckedPackageEnvelope<
+        impl<Body: filament_canonical::Encode, E: From<filament_canonical::Error>> CheckedPackageEnvelope<
             &str,
             &str,
             &CheckedPackageLockV2,
-            &CheckedSemanticGraphV2<Body>,
-            &[CheckedSourceMapEntry],
-            &[refinement::CheckedRefinementStepRowRegion],
+            encode::CheckedSemanticGraphRows<'_, Body, E>,
+            &dyn CheckedRows<CheckedSourceMapEntry, E>,
+            &dyn CheckedRows<refinement::CheckedRefinementStepRowRegion, E>,
             &checked_term_data::CheckedTermDataV2,
-            &[temporal_binding::TemporalBinding],
-            &[TemporalClauseName],
-            &[ClaimNameRow],
-            &[CheckedSchedulabilityClaimRow],
-            &[RequirementItemRow],
-            &[PathConditionFrame],
-            &[CheckedOperationEffectRow],
-            &[OperationBodyRow],
-            &[TypeInvariantFormRow],
+            &dyn CheckedRows<temporal_binding::TemporalBinding, E>,
+            &dyn CheckedRows<TemporalClauseName, E>,
+            &dyn CheckedRows<ClaimNameRow, E>,
+            &dyn CheckedRows<CheckedSchedulabilityClaimRow, E>,
+            &dyn CheckedRows<RequirementItemRow, E>,
+            &dyn CheckedRows<PathConditionFrame, E>,
+            &dyn CheckedRows<CheckedOperationEffectRow, E>,
+            &dyn CheckedRows<OperationBodyRow, E>,
+            &dyn CheckedRows<TypeInvariantFormRow, E>,
             &[CheckedCapability],
             &CheckedDiagnosticsV2,
-            &[ProtocolCorrelationRow],
-            &[ProtocolRequirementOccurrenceRow],
+            &dyn CheckedRows<ProtocolCorrelationRow, E>,
+            &dyn CheckedRows<ProtocolRequirementOccurrenceRow, E>,
         > {
-            fn encode_into<T: filament_canonical::Sink + ?Sized>(
+            fn encode_rows_into<T: filament_canonical::Sink + ?Sized>(
                 &self,
                 writer: &mut filament_canonical::Writer<'_, T>,
-            ) -> Result<(), filament_canonical::Error> {
+            ) -> Result<(), E> {
                 writer.begin_object()?;
                 $(encode_envelope_field!(writer, stringify!($name), self.$name, $encoding);)+
                 encode_envelope_field!(writer, "refinement_step_rows", self.refinement_step_rows, optional_elements);
                 if let Some(data) = self.checked_term_data {
                     encode::encoded(writer, "checked_term_data", data)?;
                 }
-                if let Some(rows) = &self.temporal_bindings {
-                    encode::elements(writer, "temporal_bindings", rows)?;
-                }
-                if let Some(rows) = &self.temporal_clause_names {
-                    encode::elements(writer, "temporal_clause_names", rows)?;
-                }
-                if let Some(rows) = self.claim_names {
-                    encode::elements(writer, "claim_names", rows)?;
-                }
-                if let Some(rows) = self.protocol_correlation_occurrences {
-                    encode::elements(writer, "protocol_correlation_occurrences", rows)?;
-                }
-                if let Some(rows) = self.protocol_requirement_occurrences {
-                    encode::elements(writer, protocol_requirement_occurrences::MEMBER, rows)?;
-                }
-                if let Some(rows) = self.schedulability_claims {
-                    encode::elements(writer, "schedulability_claims", rows)?;
-                }
-                if let Some(rows) = self.requirement_items {
-                    encode::elements(writer, "requirement_items", rows)?;
-                }
-                if let Some(rows) = self.path_condition_frames {
-                    encode::elements(writer, "path_condition_frames", rows)?;
-                }
-                if let Some(rows) = &self.operation_effects {
-                    encode::elements(writer, "operation_effects", rows)?;
-                }
-                if let Some(rows) = &self.operation_bodies {
-                    encode::elements(writer, "operation_bodies", rows)?;
-                }
-                if let Some(rows) = &self.type_invariant_forms {
-                    encode::elements(writer, "type_invariant_forms", rows)?;
-                }
-                writer.end_object()
+                encode_envelope_field!(writer, "temporal_bindings", self.temporal_bindings, optional_elements);
+                encode_envelope_field!(writer, "temporal_clause_names", self.temporal_clause_names, optional_elements);
+                encode_envelope_field!(writer, "claim_names", self.claim_names, optional_elements);
+                encode_envelope_field!(writer, "protocol_correlation_occurrences", self.protocol_correlation_occurrences, optional_elements);
+                encode_envelope_field!(writer, protocol_requirement_occurrences::MEMBER, self.protocol_requirement_occurrences, optional_elements);
+                encode_envelope_field!(writer, "schedulability_claims", self.schedulability_claims, optional_elements);
+                encode_envelope_field!(writer, "requirement_items", self.requirement_items, optional_elements);
+                encode_envelope_field!(writer, "path_condition_frames", self.path_condition_frames, optional_elements);
+                encode_envelope_field!(writer, "operation_effects", self.operation_effects, optional_elements);
+                encode_envelope_field!(writer, "operation_bodies", self.operation_bodies, optional_elements);
+                encode_envelope_field!(writer, "type_invariant_forms", self.type_invariant_forms, optional_elements);
+                writer.end_object()?;
+                Ok(())
             }
         }
     };
@@ -1396,7 +1376,7 @@ checked_package_envelope! {
     contract_version: C => fixed,
     name: N => fixed,
     lock: L => fixed,
-    semantic_graph: G => nested,
+    semantic_graph: G => graph,
     source_map: S => elements,
     capability_report: A => fixed,
     diagnostics: D => nested,
@@ -1577,49 +1557,34 @@ pub fn encode_checked_package_v2_with_protocol_requirement_occurrences<
     diagnostics: &CheckedDiagnosticsV2,
     limits: filament_canonical::Limits,
 ) -> Result<Vec<u8>, filament_canonical::Error> {
-    if semantic_graph.nodes.iter().any(|node| {
-        [&node.node_id, &node.semantic_type]
-            .into_iter()
-            .chain(node.dependencies.iter())
-            .any(|id| {
-                id.path
-                    .iter()
-                    .any(|segment| matches!(segment, CheckedNodePathSegment::Node(_)))
-            })
-    }) {
-        return Err(filament_canonical::Error::Internal {
-            invariant: "checked-package V2 paths require graph-local operand indices",
-        });
-    }
-    let envelope = CheckedPackageEnvelope {
-        contract_version: CHECKED_PACKAGE_V2,
-        name,
-        lock,
-        semantic_graph,
-        source_map: sources.source_map,
-        refinement_step_rows: sources.refinement_step_rows,
-        checked_term_data: sidecars.checked_term_data,
-        temporal_bindings: sidecars.temporal_bindings,
-        temporal_clause_names: sidecars.temporal_clause_names,
-        claim_names: sidecars.claim_names,
-        protocol_correlation_occurrences,
-        protocol_requirement_occurrences,
-        schedulability_claims: sidecars.schedulability_claims,
-        requirement_items,
-        path_condition_frames,
-        operation_effects: sidecars.operation_effects,
-        operation_bodies: sidecars.operation_bodies,
-        type_invariant_forms,
-        capability_report,
-        diagnostics,
-    };
-    let bytes = filament_canonical::to_vec(&envelope, limits)?;
-    if node_index::contains_inline_node_path(&bytes) {
-        return Err(filament_canonical::Error::Internal {
-            invariant: "checked-package V2 paths cannot embed node IDs",
-        });
-    }
-    Ok(bytes)
+    use rows::optional_slice;
+
+    encode_checked_package_rows_v2(
+        CheckedPackageRowsV2 {
+            name,
+            lock,
+            graph_version: &semantic_graph.graph_version,
+            nodes: &semantic_graph.nodes.as_slice(),
+            operand_rows: &semantic_graph.operand_rows.as_slice(),
+            source_map: &sources.source_map,
+            refinement_step_rows: optional_slice(&sources.refinement_step_rows),
+            checked_term_data: sidecars.checked_term_data,
+            temporal_bindings: optional_slice(&sidecars.temporal_bindings),
+            temporal_clause_names: optional_slice(&sidecars.temporal_clause_names),
+            claim_names: optional_slice(&sidecars.claim_names),
+            protocol_correlation_occurrences: optional_slice(&protocol_correlation_occurrences),
+            protocol_requirement_occurrences: optional_slice(&protocol_requirement_occurrences),
+            schedulability_claims: optional_slice(&sidecars.schedulability_claims),
+            requirement_items: optional_slice(&requirement_items),
+            path_condition_frames: optional_slice(&path_condition_frames),
+            operation_effects: optional_slice(&sidecars.operation_effects),
+            operation_bodies: optional_slice(&sidecars.operation_bodies),
+            type_invariant_forms: optional_slice(&type_invariant_forms),
+            capability_report,
+            diagnostics,
+        },
+        limits,
+    )
 }
 
 /// Canonically encodes a complete checked-package V2 envelope with requirement rows.
